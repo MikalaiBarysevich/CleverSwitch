@@ -5,7 +5,7 @@ from collections.abc import Callable
 from threading import Thread
 
 from ..errors.errors import TransportError
-from ..hidpp.constants import CONNECTION_BLUETOOTH
+from ..hidpp.constants import CONNECTION_BLUETOOTH, REPORT_LONG, REPORT_SHORT
 from ..hidpp.transport import HidDeviceInfo, HIDTransport
 from ..listener.event_listener import EventListener
 from ..util.util import SYSTEM_MACOS, get_system
@@ -24,6 +24,10 @@ _OPEN_RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0, 16.0)
 # How long close() waits for the reader thread to tear down its own handle. Must comfortably
 # exceed HIDTransport._READ_POLL_MS.
 _CLOSE_JOIN_TIMEOUT = 2.0
+
+# The only reports the parser understands. Over Bluetooth the HID++ node is also the device's input
+# node, so a read can return a keystroke or a mouse movement.
+_HIDPP_REPORT_IDS = (REPORT_SHORT, REPORT_LONG)
 
 
 class HidChannel(Thread):
@@ -132,7 +136,8 @@ class HidChannel(Thread):
             log.debug(f"Device disconnected pid=0x{self._device_info.pid:04X}")
             self._lost()
             return
-        if hid_event is None:
+        # Anything that is not HID++ is dropped here, before it can be queued or logged.
+        if not hid_event or hid_event[0] not in _HIDPP_REPORT_IDS:
             return
         self._event_listener.listen(hid_event)
         log.debug(f"Received HID event from pid=0x{self._device_info.pid:04X}: {hid_event.hex()}")

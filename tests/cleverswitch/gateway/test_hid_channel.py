@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from unittest.mock import MagicMock
 
+import pytest
+
 from cleverswitch.errors.errors import TransportError
 from cleverswitch.gateway.hid_channel import _OPEN_RETRY_DELAYS, HidChannel
-from cleverswitch.hidpp.constants import BOLT_PID, CONNECTION_BLUETOOTH, CONNECTION_RECEIVER, REPORT_LONG
+from cleverswitch.hidpp.constants import BOLT_PID, CONNECTION_BLUETOOTH, CONNECTION_RECEIVER, REPORT_LONG, REPORT_SHORT
 from cleverswitch.hidpp.transport import HidDeviceInfo
 from cleverswitch.listener.event_listener import EventListener
 
@@ -322,6 +325,37 @@ def test_run_continues_after_none_read():
     gw.run()
 
     event_listener.listen.assert_called_once_with(event)
+
+
+def test_non_hidpp_reports_are_neither_forwarded_nor_logged(caplog):
+    """Over Bluetooth the HID++ node is also the input node, so a read can return a keystroke."""
+    event_listener = MagicMock(spec=EventListener)
+    gw = HidChannel(_bt_device_info(), event_listener, MagicMock())
+    keystroke = bytes([0x01, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00])  # keyboard report: "a" pressed
+    gw._transport = MagicMock()
+    gw._transport.read.return_value = keystroke
+
+    with caplog.at_level(logging.DEBUG):
+        gw._read_once()
+
+    event_listener.listen.assert_not_called()
+    assert keystroke.hex() not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "report", [bytes([REPORT_SHORT]) + bytes(6), bytes([REPORT_LONG]) + bytes(19)], ids=["short", "long"]
+)
+def test_hidpp_reports_are_forwarded_and_logged(report, caplog):
+    event_listener = MagicMock(spec=EventListener)
+    gw = HidChannel(_bt_device_info(), event_listener, MagicMock())
+    gw._transport = MagicMock()
+    gw._transport.read.return_value = report
+
+    with caplog.at_level(logging.DEBUG):
+        gw._read_once()
+
+    event_listener.listen.assert_called_once_with(report)
+    assert report.hex() in caplog.text
 
 
 def test_write_uses_snapshot_when_transport_is_nulled_concurrently():
