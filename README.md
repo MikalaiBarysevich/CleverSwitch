@@ -23,6 +23,8 @@ Windows, over receivers and Bluetooth.
 - **Edge switch, optional** — hold `Ctrl` and push the cursor onto a screen edge to switch to the
   host mapped to that edge. Windows, macOS, X11, Hyprland, KDE Plasma 6 and GNOME 45–51.
   → [Set up edge switch](docs/features/edge-switch.md)
+- **Swipe switch, optional** — hold a modifier and move the mouse to switch hosts, even at a
+  screen boundary. Windows, macOS and Linux. → [Set up swipe switch](docs/features/swipe-switch.md)
 - **Hook scripts** — run your own command on switch, connect or disconnect: change the monitor
   input, send a notification, call a script. Event details arrive as `CLEVERSWITCH_*` variables,
   and hooks never block the switch itself. → [Hooks](docs/features/hooks.md)
@@ -54,7 +56,7 @@ the native hidapi library, the Linux udev rules and Python setup.
 Configuration is optional — without a file, defaults are used. Copy
 [`config.example.yaml`](config.example.yaml) to
 `~/.config/cleverswitch/config.yaml` (`%USERPROFILE%\.config\cleverswitch\config.yaml` on Windows)
-when you want hooks, edge switch or custom logging. Full reference:
+when you want hooks, pointer gestures or custom logging. Full reference:
 [configuration](docs/configuration.md).
 
 ## Shared clipboard
@@ -73,7 +75,7 @@ which does not integrate with it, configure it, or support it.
 
 ```
   Easy-Switch key ──HID++──▶ CleverSwitch ──HID++ CHANGE_HOST──▶ mouse, keyboard, ...
-  edge gesture ────────────▶      │
+  edge / swipe gesture ────▶      │
                                   └─ hook scripts (optional)
 ```
 
@@ -108,6 +110,7 @@ a short setup delay after a device reconnects.
 | [Installation, update, autostart, uninstall](docs/installation.md) | all platforms |
 | [Configuration](docs/configuration.md) | every key, CLI flags, cache |
 | [Edge switch](docs/features/edge-switch.md) | gesture, platforms, `/dev/input`, KDE/GNOME |
+| [Swipe switch](docs/features/swipe-switch.md) | mouse gesture, threshold, platform requirements |
 | [Hooks](docs/features/hooks.md) | events, environment variables, examples |
 | [Logging](docs/features/logging.md) | log locations, rotation, debug output |
 | [Troubleshooting](docs/troubleshooting.md) | nothing switches, device missing, cache reset |

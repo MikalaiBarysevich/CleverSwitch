@@ -41,7 +41,7 @@ If no prompt appears, grant it manually:
 1. Download `cleverswitch_macOS.tar.gz` from the [Releases](https://github.com/MikalaiBarysevich/CleverSwitch/releases) page.
 2. Double-click the downloaded file to extract it — a `cleverswitch_macOS` folder will appear.
 3. Open the folder and double-click **`install.command`**.
-   A Terminal window will open and guide you through the setup, including options for launch-at-login and edge switch (see [Edge Switch](features/edge-switch.md)).
+   A Terminal window will guide you through [edge switch](features/edge-switch.md) and [swipe switch](features/swipe-switch.md) setup, then launch-at-login. Each is optional, and gesture settings are written before the startup agent starts.
 
 On first run, macOS will prompt for **Input Monitoring** permission.
 If no prompt appears, grant it manually:
@@ -62,9 +62,7 @@ chmod +x scripts/mac/install_from_sources.sh
 ./scripts/mac/install_from_sources.sh
 ```
 
-Like the binary installer, it offers to set up edge switch.
-
-The script installs Homebrew (if needed), Python, pipx and CleverSwitch, and offers to set up launch-at-login.
+The script installs Homebrew (if needed), Python, pipx and CleverSwitch, then offers to set up edge switch and swipe switch independently. Once configuration is done, it offers to set up launch-at-login.
 
 ## Windows
 
@@ -73,7 +71,7 @@ The script installs Homebrew (if needed), Python, pipx and CleverSwitch, and off
 1. Download `cleverswitch_windows_x64.zip` from the [Releases](https://github.com/MikalaiBarysevich/CleverSwitch/releases) page.
 2. Right-click the downloaded file and choose **Extract All**, then open the extracted folder.
 3. Double-click **`install.bat`**.
-   The installer will copy `cleverswitch.exe` to your user programs folder, add it to your PATH, and offer to set up startup and edge switch (see [Edge Switch](features/edge-switch.md)).
+   The installer will copy `cleverswitch.exe` to your user programs folder, add it to your PATH, offer to set up [edge switch](features/edge-switch.md) and [swipe switch](features/swipe-switch.md), and then offer to start on login. Gesture settings are written before CleverSwitch is launched.
 
 > If Windows shows a security prompt, click **Run anyway** (the file is safe — Windows warns about unrecognised publishers by default).
 
@@ -107,7 +105,7 @@ or
 paru -S cleverswitch
 ```
 
-The package installs no config, so add an `edge_switch` section yourself; the binary and source installers offer a wizard for it instead. See [Edge Switch](features/edge-switch.md).
+The package installs no config. To enable gestures, add [edge switch](features/edge-switch.md) or [swipe switch](features/swipe-switch.md) to your config. The binary and source installers offer a wizard for each.
 
 This installs the `cleverswitch` command, the udev rule for non-root HID access, and a systemd **user** service — all managed by pacman, so upgrades and removal are automatic. After installing:
 
@@ -128,7 +126,7 @@ The packaged rule also grants the `/dev/input` access edge switch needs on Hyprl
 chmod +x install.sh && ./install.sh
 ```
 
-The installer copies the binary to `~/.local/bin/`, checks that the directory is on your PATH, installs udev rules for non-root HID access (with your confirmation), offers to run CleverSwitch as a systemd user service on login, and offers to set up edge switch — including the GNOME extension where it applies. See [Edge Switch](features/edge-switch.md).
+The installer copies the binary to `~/.local/bin/`, checks that the directory is on your PATH, installs udev rules for non-root HID access (with your confirmation), and offers [edge switch](features/edge-switch.md), including the GNOME extension where applicable, and [swipe switch](features/swipe-switch.md). Swipe setup is available even on desktops without edge support. It then offers to run CleverSwitch as a systemd user service on login; because gesture settings are written first, they are active when the service starts.
 
 It asks before replacing udev rules that differ from the shipped ones, because that drops local edits. Restart CleverSwitch after the rules change.
 
@@ -144,9 +142,7 @@ chmod +x scripts/linux/install_from_sources.sh
 ./scripts/linux/install_from_sources.sh
 ```
 
-As with the binary installer, it offers to set up edge switch.
-
-The script checks for Python 3, installs CleverSwitch via pipx, sets up udev rules, and optionally sets up a systemd user service to start on login.
+The script checks for Python 3, installs CleverSwitch via pipx, sets up udev rules, and offers to set up edge switch and swipe switch independently. Once configuration is done, it optionally sets up a systemd user service to start on login, so the configured gestures are active immediately.
 
 ## Run on Startup
 

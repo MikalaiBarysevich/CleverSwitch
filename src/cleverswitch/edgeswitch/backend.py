@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 
 
-class EdgeBackend(ABC):
+class InputSwitchBackend(ABC):
     @abstractmethod
     def start(self) -> None: ...
 
@@ -12,3 +12,6 @@ class EdgeBackend(ABC):
     # Starts again if the input source was lost or never came up; a no-op while running or once stopped.
     @abstractmethod
     def revive(self) -> None: ...
+
+
+EdgeBackend = InputSwitchBackend

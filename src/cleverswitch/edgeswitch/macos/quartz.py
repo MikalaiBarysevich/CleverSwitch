@@ -103,6 +103,8 @@ class Quartz:
         cg.CGEventGetLocation.restype = _CGPoint
         cg.CGEventSourceButtonState.argtypes = [ctypes.c_int32, ctypes.c_uint32]
         cg.CGEventSourceButtonState.restype = ctypes.c_bool
+        cg.CGEventSourceFlagsState.argtypes = [ctypes.c_int32]
+        cg.CGEventSourceFlagsState.restype = ctypes.c_uint64
         cg.CGGetActiveDisplayList.argtypes = [
             ctypes.c_uint32,
             ctypes.POINTER(ctypes.c_uint32),
@@ -144,20 +146,29 @@ class Quartz:
         if not tap:
             raise PermissionError("cannot create an event tap")
         self._tap = tap
-        self._run_loop = self._cf.CFRunLoopGetCurrent()
         self._tap_source = self._cf.CFMachPortCreateRunLoopSource(None, tap, 0)
-        self._perform = _PerformCallback(lambda _info: self._cf.CFRunLoopStop(self._cf.CFRunLoopGetCurrent()))
-        self._context = _RunLoopSourceContext(version=0, perform=self._perform)
-        self._stop_source = self._cf.CFRunLoopSourceCreate(None, 0, ctypes.byref(self._context))
-        if not self._tap_source or not self._stop_source:
+        try:
+            self.open_run_loop()
+            if not self._tap_source:
+                raise OSError("cannot create run loop source for the event tap")
+        except Exception:
             self.close_tap()
-            raise OSError("cannot create run loop sources for the event tap")
+            raise
         self._cf.CFRunLoopAddSource(self._run_loop, self._tap_source, self._common_modes)
-        self._cf.CFRunLoopAddSource(self._run_loop, self._stop_source, self._common_modes)
         self._cg.CGEventTapEnable(tap, True)
 
-    def run(self) -> None:
-        self._cf.CFRunLoopRunInMode(self._default_mode, _RUN_FOREVER_S, False)
+    def open_run_loop(self) -> tuple[int, ctypes.c_void_p]:
+        self._run_loop = self._cf.CFRunLoopGetCurrent()
+        self._perform = _PerformCallback(lambda _info: self.stop_run())
+        self._context = _RunLoopSourceContext(version=0, perform=self._perform)
+        self._stop_source = self._cf.CFRunLoopSourceCreate(None, 0, ctypes.byref(self._context))
+        if not self._stop_source:
+            raise OSError("cannot create run loop stop source")
+        self._cf.CFRunLoopAddSource(self._run_loop, self._stop_source, self._common_modes)
+        return self._run_loop, self._default_mode
+
+    def run(self, *, single_source: bool = False) -> None:
+        self._cf.CFRunLoopRunInMode(self._default_mode, _RUN_FOREVER_S, single_source)
 
     # Any thread.
     def wake_stop(self) -> None:
@@ -183,6 +194,9 @@ class Quartz:
     def button_down(self, button: int) -> bool:
         return bool(self._cg.CGEventSourceButtonState(_HID_SYSTEM_STATE, button))
 
+    def held_flags(self) -> int:
+        return self._cg.CGEventSourceFlagsState(_HID_SYSTEM_STATE)
+
     def display_bounds(self) -> list[tuple[float, float, float, float]]:
         displays = (ctypes.c_uint32 * _MAX_DISPLAYS)()
         count = ctypes.c_uint32(0)
@@ -197,15 +211,18 @@ class Quartz:
     def close_tap(self) -> None:
         if self._tap is not None:
             self._cg.CGEventTapEnable(self._tap, False)
-        for source in (self._tap_source, self._stop_source):
-            if source:
-                self._cf.CFRunLoopRemoveSource(self._run_loop, source, self._common_modes)
-        if self._stop_source:
-            self._cf.CFRunLoopSourceInvalidate(self._stop_source)
-            self._cf.CFRelease(self._stop_source)
         if self._tap_source:
+            self._cf.CFRunLoopRemoveSource(self._run_loop, self._tap_source, self._common_modes)
             self._cf.CFRelease(self._tap_source)
         if self._tap is not None:
             self._cf.CFMachPortInvalidate(self._tap)
             self._cf.CFRelease(self._tap)
-        self._tap = self._tap_source = self._stop_source = None
+        self._tap = self._tap_source = None
+        self.close_run_loop()
+
+    def close_run_loop(self) -> None:
+        if self._stop_source:
+            self._cf.CFRunLoopRemoveSource(self._run_loop, self._stop_source, self._common_modes)
+            self._cf.CFRunLoopSourceInvalidate(self._stop_source)
+            self._cf.CFRelease(self._stop_source)
+            self._stop_source = None

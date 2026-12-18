@@ -43,10 +43,12 @@ def _make_app_context(shutdown=None, registry=None, topics=None):
 
 
 def _patch_wiring(mocker):
+    mocker.patch("cleverswitch.discovery.discovery.get_system", return_value="Linux")
     manager_cls = mocker.patch("cleverswitch.discovery.discovery.LinkManager")
     create_backend = mocker.patch("cleverswitch.discovery.discovery.create_backend")
     undivert = mocker.patch("cleverswitch.discovery.discovery._undivert_all")
     start_edge = mocker.patch("cleverswitch.discovery.discovery.start_edge_switch")
+    mocker.patch("cleverswitch.discovery.discovery.start_swipe_switch", return_value=None)
     order = MagicMock()
     order.attach_mock(create_backend.return_value.start, "backend_start")
     order.attach_mock(start_edge, "edge_start")
@@ -107,6 +109,46 @@ def test_discover_starts_edge_switch_from_config(mocker):
     discover(ctx)
 
     start_edge.assert_called_once_with(ctx.config.edge_switch, ctx.topics)
+
+
+def test_discover_starts_revives_and_stops_swipe_switch(mocker):
+    _, backend, _, order = _patch_wiring(mocker)
+    swipe = mocker.patch("cleverswitch.discovery.discovery.start_swipe_switch")
+    reviver = mocker.patch("cleverswitch.discovery.discovery.BackendReviveSubscriber")
+    order.attach_mock(swipe.return_value.stop, "swipe_stop")
+    ctx = _stopped_context()
+    ctx.topics.hotplug = MagicMock(spec=Topic)
+
+    def start_swipe(*_, shared_edge):
+        assert shared_edge is None
+        ctx.topics.hotplug.publish.assert_called_once_with(HotplugResyncEvent(slot=0, pid=0))
+        return swipe.return_value
+
+    swipe.side_effect = start_swipe
+
+    discover(ctx)
+
+    swipe.assert_called_once_with(ctx.config.swipe_switch, ctx.topics, shared_edge=None)
+    reviver.assert_any_call(swipe.return_value, ctx.topics)
+    assert order.mock_calls.index(mocker.call.swipe_stop()) < order.mock_calls.index(mocker.call.backend_stop())
+    backend.return_value.stop.assert_called_once()
+
+
+def test_windows_registers_and_revives_a_single_reader_for_both_gestures(mocker):
+    _patch_wiring(mocker)
+    mocker.patch("cleverswitch.discovery.discovery.get_system", return_value="Windows")
+    edge = mocker.patch("cleverswitch.discovery.discovery.start_edge_switch")
+    swipe = mocker.patch("cleverswitch.discovery.discovery.start_swipe_switch")
+    reviver = mocker.patch("cleverswitch.discovery.discovery.BackendReviveSubscriber")
+    ctx = _stopped_context()
+    ctx.config.edge_switch.enabled = ctx.config.swipe_switch.enabled = True
+
+    discover(ctx)
+
+    edge.assert_not_called()
+    swipe.assert_called_once_with(ctx.config.swipe_switch, ctx.topics, shared_edge=ctx.config.edge_switch)
+    reviver.assert_called_once_with(swipe.return_value, ctx.topics)
+    swipe.return_value.stop.assert_called_once()
 
 
 def test_discover_finishes_teardown_when_a_step_fails(mocker, caplog):
@@ -245,7 +287,7 @@ def test_undivert_all_skips_device_with_analytics_flag(mocker):
 def test_discover_revives_edge_switch_on_device_connection(mocker):
     _patch_wiring(mocker)
     edge = mocker.patch("cleverswitch.discovery.discovery.start_edge_switch").return_value
-    reviver = mocker.patch("cleverswitch.discovery.discovery.EdgeBackendReviveSubscriber")
+    reviver = mocker.patch("cleverswitch.discovery.discovery.BackendReviveSubscriber")
     ctx = _stopped_context()
 
     discover(ctx)

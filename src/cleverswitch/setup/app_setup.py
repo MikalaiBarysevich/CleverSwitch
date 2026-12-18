@@ -27,6 +27,7 @@ from ..subscriber.host_change_subscriber import HostChangeSubscriber
 from ..subscriber.info_task_orchestrator import InfoTaskOrchestrator
 from ..subscriber.receiver_arming_subscriber import ReceiverArmingSubscriber
 from ..subscriber.set_report_flag_subscriber import SetReportFlagSubscriber
+from ..subscriber.swipe_switch_subscriber import SwipeSwitchSubscriber
 from ..subscriber.transport_disconnection_subscriber import TransportDisconnectionSubscriber
 from ..subscriber.wireless_status_subscriber import WirelessStatusSubscriber
 from ..topic.topic import Topic
@@ -122,6 +123,8 @@ def _init_subscribers(
     ReceiverArmingSubscriber(topics)
     DirectDeviceConnectionSubscriber(topics)
     ChannelRearmSubscriber(device_registry, topics)
-    EventHookSubscriber(config.hooks, device_registry, topics, cache)
+    EventHookSubscriber(config.hooks, device_registry, topics, cache, stopping)
     if config.edge_switch.enabled:
         EdgeSwitchSubscriber(config.edge_switch, topics, stopping)
+    if config.swipe_switch.enabled:
+        SwipeSwitchSubscriber(config.swipe_switch, topics, stopping)

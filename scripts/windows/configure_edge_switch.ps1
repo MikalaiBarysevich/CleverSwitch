@@ -1,6 +1,6 @@
-# Edge-switch setup for scripts/windows/install.bat.
+# Edge and swipe setup for scripts/windows/install.bat.
 #
-# Prompts for the modifier and the edges to map, then writes or appends the edge_switch section to
+# Prompts for each gesture independently, then writes or appends its section to
 # %USERPROFILE%\.config\cleverswitch\config.yaml. Windows needs nothing else: Raw Input is always available.
 # Writes UTF-8 without a BOM (harmless either way, but keeps the file plain).
 
@@ -50,66 +50,54 @@ function Ask-Modifier {
 
 function Ask-Host([string]$Label) {
     while ($true) {
-        $value = (Read-Answer "$Label edge -> host 1-3 (Enter to skip)").Trim()
+        $value = (Read-Answer "$Label -> host 1-3 (Enter to skip)").Trim()
         if ($value -eq "") { return "" }
         if ($value -in @("1", "2", "3")) { return $value }
         Write-Host "Host must be 1, 2, 3 or empty."
     }
 }
 
-if (-not (Ask-YesNo "Configure edge switch (switch hosts by holding a modifier at a screen edge)?")) {
-    Write-Host "==> Skipped. See docs/features/edge-switch.md to set it up later."
-    exit 0
-}
-
-$modifier = Ask-Modifier
-$edges = [ordered]@{}
-$edges["left"] = Ask-Host "Left"
-$edges["right"] = Ask-Host "Right"
-$edges["top"] = Ask-Host "Top"
-$edges["bottom"] = Ask-Host "Bottom"
-
-$mapped = @($edges.Keys | Where-Object { $edges[$_] -ne "" })
-if ($mapped.Count -eq 0) {
-    Write-Host "==> No edge was mapped, so there is nothing to write; edge switch stays off."
-    exit 0
-}
-
-$lines = New-Object System.Collections.Generic.List[string]
-$lines.Add("edge_switch:")
-$lines.Add("  enabled: true")
-$lines.Add("  modifier: $modifier")
-$lines.Add("  edges:")
-foreach ($edge in $edges.Keys) {
-    if ($edges[$edge] -ne "") { $lines.Add("    ${edge}: $($edges[$edge])") }
-}
-
-$directory = Split-Path -Parent $ConfigPath
-if (-not (Test-Path $directory)) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
-
-$existing = ""
-if (Test-Path $ConfigPath) { $existing = Get-Content -LiteralPath $ConfigPath -Raw }
-
-if ($existing -match "(?m)^edge_switch:") {
-    if (-not (Ask-YesNo "edge_switch is already configured in $ConfigPath. Replace it?")) {
-        Write-Host "==> Kept the existing edge_switch section."
-        exit 0
+function Ask-Distance {
+    while ($true) {
+        $value = (Read-Answer "Swipe distance in mouse counts (1-100000, higher means farther) [200]").Trim()
+        if ($value -eq "") { return 200 }
+        if ($value -cmatch '^([1-9][0-9]{0,4}|100000)$') { return [int]$value }
+        Write-Host "Enter a whole number from 1 to 100000."
     }
-    # Drop every top-level section and put the new one where the first was. A commented-out or indented
-    # "edge_switch:" is not matched, so only real sections go.
-    $all = New-Object System.Collections.Generic.List[string]
-    Get-Content -LiteralPath $ConfigPath | ForEach-Object { $all.Add($_) }
+}
 
-    $sections = @($all | Where-Object { $_ -match '^edge_switch:' }).Count
+function Write-Gesture([string]$Key, [string]$Title, [string[]]$Lines) {
+    $directory = Split-Path -Parent $ConfigPath
+    [System.IO.Directory]::CreateDirectory($directory) | Out-Null
+    $all = @()
+    if (Test-Path -LiteralPath $ConfigPath) {
+        $all = [System.IO.File]::ReadAllLines($ConfigPath, $Utf8NoBom)
+    }
+    $sections = @($all | Where-Object { $_.StartsWith("${Key}:") }).Count
+    if ($sections -eq 0) {
+        $text = ($Lines -join "`r`n") + "`r`n"
+        if ($all.Count) {
+            [System.IO.File]::AppendAllText($ConfigPath, "`r`n# $Title (added by the installer)`r`n$text", $Utf8NoBom)
+        } else {
+            [System.IO.File]::WriteAllText($ConfigPath, "# CleverSwitch configuration (created by the installer)`r`n$text", $Utf8NoBom)
+        }
+        Write-Host "==> $Key written to $ConfigPath"
+        return
+    }
     if ($sections -gt 1) {
-        Write-Host "==> $ConfigPath has $sections edge_switch sections; replacing all of them with one."
+        Write-Host "==> $ConfigPath has $sections $Key sections; replacing all of them with one."
+    }
+    if (-not (Ask-YesNo "$Key is already configured in $ConfigPath. Replace it?")) {
+        Write-Host "==> Kept the existing $Key section."
+        return
     }
 
+    # Replace top-level sections only, keeping commented examples and nested keys.
     $result = New-Object System.Collections.Generic.List[string]
     $written = $false
     $skipping = $false
     foreach ($line in $all) {
-        if ($line -match '^edge_switch:') {
+        if ($line.StartsWith("${Key}:")) {
             if (-not $written) {
                 foreach ($newLine in $lines) { $result.Add($newLine) }
                 $written = $true
@@ -125,16 +113,43 @@ if ($existing -match "(?m)^edge_switch:") {
         $result.Add($line)
     }
     [System.IO.File]::WriteAllLines($ConfigPath, $result, $Utf8NoBom)
-    Write-Host "==> edge_switch replaced in $ConfigPath"
-    exit 0
+    Write-Host "==> $Key replaced in $ConfigPath"
 }
 
-$text = ($lines -join "`r`n") + "`r`n"
-if ($existing) {
-    [System.IO.File]::AppendAllText($ConfigPath, "`r`n# Edge switch (added by the installer)`r`n$text", $Utf8NoBom)
+if (Ask-YesNo "Configure edge switch (switch hosts by holding a modifier at a screen edge)?") {
+    $modifier = Ask-Modifier
+    $edges = @()
+    foreach ($edge in @("Left", "Right", "Top", "Bottom")) {
+        $target = Ask-Host "$edge edge"
+        if ($target) { $edges += "    $($edge.ToLowerInvariant()): $target" }
+    }
+    if ($edges.Count) {
+        $lines = @("edge_switch:", "  enabled: true", "  modifier: $modifier", "  edges:") + $edges
+        Write-Gesture "edge_switch" "Edge switch" $lines
+    } else {
+        Write-Host "==> No edge was mapped; configuration unchanged."
+    }
 } else {
-    [System.IO.File]::WriteAllText($ConfigPath, "# CleverSwitch configuration (created by the installer)`r`n$text", $Utf8NoBom)
+    Write-Host "==> Skipped. See docs/features/edge-switch.md to set it up later."
 }
 
-Write-Host "==> edge_switch written to $ConfigPath"
+if (Ask-YesNo "Configure swipe switch (hold a modifier and move the mouse to switch hosts)?") {
+    Write-Host "Edge and swipe can share a modifier. Both can trigger during one hold."
+    $modifier = Ask-Modifier
+    $distance = Ask-Distance
+    $directions = @()
+    foreach ($direction in @("left", "right", "up", "down")) {
+        $target = Ask-Host "Swipe $direction"
+        if ($target) { $directions += "    ${direction}: $target" }
+    }
+    if ($directions.Count) {
+        $lines = @("swipe_switch:", "  enabled: true", "  modifier: $modifier",
+                   "  distance_counts: $distance", "  directions:") + $directions
+        Write-Gesture "swipe_switch" "Swipe switch" $lines
+    } else {
+        Write-Host "==> No swipe direction was mapped; configuration unchanged."
+    }
+} else {
+    Write-Host "==> Skipped. See docs/features/swipe-switch.md to set it up later."
+}
 exit 0

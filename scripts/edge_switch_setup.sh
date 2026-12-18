@@ -1,5 +1,5 @@
 #!/bin/bash
-# Shared edge-switch setup for the installer scripts.
+# Shared edge and swipe setup for the installer scripts.
 #
 # Sourced, never executed. It defines its own _es_* helpers rather than relying on the caller's, uses only
 # bash 3.2 features (macOS /bin/bash), and reads every prompt from stdin so a piped answer list works.
@@ -47,18 +47,11 @@ _es_ask_modifier() {
     done
 }
 
-# Host 1..3, or an empty answer to leave the edge unmapped. $1 is the edge name. Sets ES_HOST.
-# The label is spelled out because macOS ships bash 3.2, which lacks ${var^}.
+# Host 1..3, or an empty answer to leave the gesture unmapped. Sets ES_HOST.
 _es_ask_host() {
-    local edge="$1" value label
-    case "$edge" in
-        left) label="Left" ;;
-        right) label="Right" ;;
-        top) label="Top" ;;
-        *) label="Bottom" ;;
-    esac
+    local value
     while true; do
-        _es_read "$label edge -> host 1-3 (Enter to skip)"
+        _es_read "$1 -> host 1-3 (Enter to skip)"
         value="$ES_ANSWER"
         if [ -z "$value" ]; then
             ES_HOST=""
@@ -74,7 +67,7 @@ _es_ask_host() {
     done
 }
 
-# Replaces every top-level edge_switch block with $1, keeping every other line. A commented-out entry and an
+# Replaces every top-level block named by $2 with $1, keeping every other line. A commented-out entry and an
 # indented one are not matched, so only real sections go. Portable: no sed -i, because BSD and GNU sed disagree.
 _es_replace_block() {
     local block="$1" tmp_block tmp_out mode
@@ -84,9 +77,9 @@ _es_replace_block() {
 
     # A block runs from its key to the last indented non-blank line; a column-0 line (key or comment) ends it.
     # Every real block is dropped and the new one takes the place of the first.
-    if awk -v bf="$tmp_block" '
+    if awk -v bf="$tmp_block" -v key="$2:" '
         BEGIN { while ((getline line < bf) > 0) block = block line "\n" }
-        /^edge_switch:/ {
+        index($0, key) == 1 {
             if (!written) { printf "%s", block; written = 1 }
             skipping = 1
             next
@@ -110,24 +103,24 @@ _es_replace_block() {
     return 1
 }
 
-# Writes the edge_switch block. An existing section is left alone unless the user agrees to replace it.
+# An existing section is left alone unless the user agrees to replace it.
 # Sets ES_CONFIG_WRITTEN=1 when the file changed.
 _es_write_config() {
-    local block="$1"
+    local block="$1" key="$2" title="$3"
     mkdir -p "$(dirname "$EDGE_CONFIG")" || return 1
 
-    if [ -f "$EDGE_CONFIG" ] && grep -qE '^edge_switch:' "$EDGE_CONFIG"; then
+    if [ -f "$EDGE_CONFIG" ] && grep -q "^$key:" "$EDGE_CONFIG"; then
         local sections
-        sections="$(grep -cE '^edge_switch:' "$EDGE_CONFIG" || true)"
+        sections="$(grep -c "^$key:" "$EDGE_CONFIG" || true)"
         if [ "${sections:-1}" -gt 1 ]; then
-            _es_info "$EDGE_CONFIG has $sections edge_switch sections; replacing all of them with one."
+            _es_info "$EDGE_CONFIG has $sections $key sections; replacing all of them with one."
         fi
-        if ! _es_ask_yes_no "edge_switch is already configured in $EDGE_CONFIG. Replace it?"; then
-            _es_info "Kept the existing edge_switch section."
+        if ! _es_ask_yes_no "$key is already configured in $EDGE_CONFIG. Replace it?"; then
+            _es_info "Kept the existing $key section."
             ES_CONFIG_WRITTEN=0
             return 0
         fi
-        if _es_replace_block "$block"; then
+        if _es_replace_block "$block" "$key"; then
             ES_CONFIG_WRITTEN=1
             return 0
         fi
@@ -138,7 +131,7 @@ _es_write_config() {
 
     if [ -f "$EDGE_CONFIG" ]; then
         { printf '\n' >> "$EDGE_CONFIG" &&
-            printf '# Edge switch (added by the installer)\n%s\n' "$block" >> "$EDGE_CONFIG"; } || return 1
+            printf '# %s (added by the installer)\n%s\n' "$title" "$block" >> "$EDGE_CONFIG"; } || return 1
     else
         printf '# CleverSwitch configuration (created by the installer)\n%s\n' "$block" > "$EDGE_CONFIG" || return 1
     fi
@@ -169,13 +162,13 @@ _es_print_block() {
 
 _es_collect() {
     _es_ask_modifier
-    _es_ask_host left
+    _es_ask_host "Left edge"
     ES_LEFT="$ES_HOST"
-    _es_ask_host right
+    _es_ask_host "Right edge"
     ES_RIGHT="$ES_HOST"
-    _es_ask_host top
+    _es_ask_host "Top edge"
     ES_TOP="$ES_HOST"
-    _es_ask_host bottom
+    _es_ask_host "Bottom edge"
     ES_BOTTOM="$ES_HOST"
     ES_COUNT=0
     if [ -n "$ES_LEFT" ]; then ES_COUNT=$((ES_COUNT + 1)); fi
@@ -275,7 +268,7 @@ es_configure_linux() {
         _es_print_block
         return 0
     fi
-    if ! _es_write_config "$(_es_build_block)"; then
+    if ! _es_write_config "$(_es_build_block)" edge_switch "Edge switch"; then
         _es_warn "Could not write $EDGE_CONFIG; add the edge_switch section by hand."
     elif [ "${ES_CONFIG_WRITTEN:-0}" -eq 1 ]; then
         _es_ok "edge_switch written to $EDGE_CONFIG"
@@ -298,11 +291,53 @@ es_configure_macos() {
         _es_print_block
         return 0
     fi
-    if ! _es_write_config "$(_es_build_block)"; then
+    if ! _es_write_config "$(_es_build_block)" edge_switch "Edge switch"; then
         _es_warn "Could not write $EDGE_CONFIG; add the edge_switch section by hand."
     elif [ "${ES_CONFIG_WRITTEN:-0}" -eq 1 ]; then
         _es_ok "edge_switch written to $EDGE_CONFIG"
     fi
     _es_info "macOS asks for Input Monitoring once: System Settings -> Privacy & Security -> Input Monitoring."
     _es_info "CleverSwitch needs it anyway, so nothing else is required."
+}
+
+# Independent of edge setup: relative movement works even on unsupported Wayland desktops.
+es_configure_swipe() {
+    local distance direction mappings="" block
+    if ! _es_ask_yes_no "Configure swipe switch (hold a modifier and move the mouse to switch hosts)?"; then
+        _es_info "Skipped. See docs/features/swipe-switch.md to set it up later."
+        return 0
+    fi
+    _es_info "Edge and swipe can share a modifier. Both can trigger during one hold."
+    _es_ask_modifier
+    while true; do
+        _es_read "Swipe distance in mouse counts (1-100000, higher means farther) [200]"
+        distance="${ES_ANSWER:-200}"
+        if [[ "$distance" =~ ^[1-9][0-9]{0,4}$ || "$distance" = 100000 ]]; then break; fi
+        printf 'Enter a whole number from 1 to 100000.\n' >&2
+    done
+    for direction in left right up down; do
+        _es_ask_host "Swipe $direction"
+        if [ -n "$ES_HOST" ]; then
+            mappings="$mappings"$'\n'"    $direction: $ES_HOST"
+        fi
+    done
+    if [ -z "$mappings" ]; then
+        _es_warn "No swipe direction was mapped; configuration unchanged."
+        return 0
+    fi
+    block="swipe_switch:
+  enabled: true
+  modifier: $ES_MODIFIER
+  distance_counts: $distance
+  directions:$mappings"
+    if ! _es_write_config "$block" swipe_switch "Swipe switch"; then
+        _es_warn "Could not write $EDGE_CONFIG; add the swipe_switch section by hand."
+    elif [ "$ES_CONFIG_WRITTEN" -eq 1 ]; then
+        _es_ok "swipe_switch written to $EDGE_CONFIG"
+        if [ "$1" = macos ]; then
+            _es_info "Allow CleverSwitch in System Settings -> Privacy & Security -> Input Monitoring."
+        else
+            _es_info "Swipe needs libevdev and read access to the keyboard and mouse in /dev/input."
+        fi
+    fi
 }

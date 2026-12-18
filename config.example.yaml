@@ -72,3 +72,17 @@ hooks:
 #   edges:                 # left | right | top | bottom -> host 1..3
 #     left: 1
 #     right: 2
+
+
+# Swipe switch (optional; Windows, macOS and Linux)
+# Hold the modifier and move the mouse a configured distance, even when the cursor is pinned.
+# macOS needs Input Monitoring; Linux needs libevdev and read access to the keyboard and mouse
+# in /dev/input. See docs/features/swipe-switch.md.
+#
+# swipe_switch:
+#   enabled: true
+#   modifier: [ctrl, alt]   # required; may also be used for edge_switch
+#   distance_counts: 200    # required; unaccelerated mouse counts, not pixels
+#   cooldown_ms: 1000       # 0..60000
+#   directions:             # left | right | up | down -> host 1..3
+#     right: 2

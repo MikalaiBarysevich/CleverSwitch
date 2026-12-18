@@ -3,8 +3,9 @@
 | I want to… | Read |
 |---|---|
 | Install, update, start at login or uninstall | [Installation](installation.md) |
-| Configure hooks, logging, edge switch or the cache | [Configuration](configuration.md) |
+| Configure hooks, logging, gesture switching or the cache | [Configuration](configuration.md) |
 | Switch hosts by moving the cursor to a screen edge | [Edge switch](features/edge-switch.md) |
+| Switch hosts by holding a modifier and moving the mouse | [Swipe switch](features/swipe-switch.md) |
 | Run a command on switch, connect or disconnect | [Hooks](features/hooks.md) |
 | Find the log file or turn on debug output | [Logging](features/logging.md) |
 | Fix a problem | [Troubleshooting](troubleshooting.md) |

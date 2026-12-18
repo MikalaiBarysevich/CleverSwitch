@@ -349,6 +349,28 @@ def test_edge_switch_reports_the_connected_keyboard(mock_hooks):
 
 
 @patch("cleverswitch.subscriber.event_hook_subscriber.hooks")
+def test_swipe_switch_reports_the_representative_device_with_swipe_source(mock_hooks):
+    registry = LogiDeviceRegistry()
+    registry.register(WPID, _make_device())
+    event = HostChangeEvent(slot=0, pid=0, target_host=1, source=SwitchSource.SWIPE)
+
+    EventHookSubscriber(_hooks_cfg(), registry, _make_topics(), _empty_cache()).notify(event)
+
+    mock_hooks.fire_switch.assert_called_once_with(_hooks_cfg(), "MX Keys", ROLE_KEYBOARD, 1, source="swipe")
+
+
+@patch("cleverswitch.subscriber.event_hook_subscriber.hooks")
+def test_queued_swipe_does_not_run_a_switch_hook_after_shutdown(mock_hooks):
+    registry = LogiDeviceRegistry()
+    registry.register(WPID, _make_device())
+    subscriber = EventHookSubscriber(_hooks_cfg(), registry, _make_topics(), _empty_cache(), lambda: True)
+
+    subscriber.notify(HostChangeEvent(slot=0, pid=0, target_host=1, source=SwitchSource.SWIPE))
+
+    mock_hooks.fire_switch.assert_not_called()
+
+
+@patch("cleverswitch.subscriber.event_hook_subscriber.hooks")
 def test_edge_switch_prefers_a_disconnected_keyboard_over_the_mouse(mock_hooks):
     registry = LogiDeviceRegistry()
     keyboard = _make_device()

@@ -21,6 +21,8 @@ from ..model.config.hook_type import HookType
 from ..model.config.hooks_config import HooksConfig
 from ..model.config.logging_config import DEFAULT_BACKUP_COUNT, DEFAULT_MAX_BYTES, LoggingConfig
 from ..model.config.modifier import MODIFIER_NAMES, Modifier
+from ..model.config.swipe_direction import SwipeDirection
+from ..model.config.swipe_switch_config import SwipeSwitchConfig
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +39,8 @@ _MAX_SIZE_MB_RANGE = (1, 1024)
 _BACKUP_COUNT_RANGE = (1, 50)
 _COOLDOWN_MS_RANGE = (0, 60000)
 _EDGE_SWITCH_KEYS = frozenset({"enabled", "modifier", "cooldown_ms", "edges"})
+_SWIPE_SWITCH_KEYS = frozenset({"enabled", "modifier", "distance_counts", "cooldown_ms", "directions"})
+_MAX_SWIPE_DISTANCE_COUNTS = 100_000
 _VALID_HOSTS = frozenset(HOST_SWITCH_CIDS.values())
 _HOST_RANGE = f"{min(_VALID_HOSTS) + 1}..{max(_VALID_HOSTS) + 1}"
 
@@ -92,14 +96,16 @@ def _parse(raw: dict[str, Any], cli_args: argparse.Namespace) -> Config:
     c = _section(raw, "cache")
     cache_path = Path(os.path.expanduser(str(c["path"]))) if c.get("path") else _DEFAULT_CACHE_PATH
 
-    config = Config(
+    logging_config = _parse_logging(raw)
+    edge_switch = _parse_edge_switch(raw)
+    return Config(
         hooks=hooks,
         arguments_settings=arguments_settings,
         cache_path=cache_path,
-        logging=_parse_logging(raw),
-        edge_switch=_parse_edge_switch(raw),
+        logging=logging_config,
+        edge_switch=edge_switch,
+        swipe_switch=_parse_swipe_switch(raw, edge_switch),
     )
-    return config
 
 
 def _section(raw: dict[str, Any], key: str) -> dict[str, Any]:
@@ -200,19 +206,23 @@ def _parse_edge_switch(raw: dict[str, Any]) -> EdgeSwitchConfig:
     )
 
 
-def _parse_modifiers(raw_modifier: Any) -> Modifier | None:
+def _parse_modifiers(raw_modifier: Any, section_name: str = "edge_switch") -> Modifier | None:
     values = raw_modifier if isinstance(raw_modifier, list) else [raw_modifier]
     if not values:
-        log.error("edge_switch 'modifier' is an empty list")
+        log.error(f"{section_name} 'modifier' is an empty list")
         return None
     result = Modifier.NONE
     for value in values:
         modifier = MODIFIER_NAMES.get(str(value).strip().lower())
         if modifier is None:
-            log.error(f"edge_switch has invalid modifier '{value}' (expected one of {', '.join(MODIFIER_NAMES)})")
+            log.error(f"{section_name} has invalid modifier '{value}' (expected one of {', '.join(MODIFIER_NAMES)})")
             return None
         result |= modifier
     return result
+
+
+def _is_valid_host(host: Any) -> bool:
+    return isinstance(host, int) and not isinstance(host, bool) and host - 1 in _VALID_HOSTS
 
 
 def _parse_edges(raw_edges: dict[str, Any]) -> dict[Edge, int]:
@@ -223,10 +233,99 @@ def _parse_edges(raw_edges: dict[str, Any]) -> dict[Edge, int]:
         except ValueError:
             log.error(f"edge_switch has unknown edge '{name}'; skipping")
             continue
-        if isinstance(host, bool) or not isinstance(host, int) or host - 1 not in _VALID_HOSTS:
+        if not _is_valid_host(host):
             log.error(f"edge_switch edge '{name}' has invalid host '{host}' (expected {_HOST_RANGE}); skipping")
             continue
         result[edge] = host - 1
+    return result
+
+
+def _parse_swipe_switch(raw: dict[str, Any], edge_switch: EdgeSwitchConfig) -> SwipeSwitchConfig:
+    section = raw.get("swipe_switch")
+    defaults = SwipeSwitchConfig()
+    if section is None:
+        return defaults
+    if not isinstance(section, dict):
+        log.error(f"'swipe_switch' must be a mapping, not {type(section).__name__}; swipe switch disabled")
+        return defaults
+
+    for key in section:
+        if key not in _SWIPE_SWITCH_KEYS:
+            log.warning(f"swipe_switch has unknown key '{key}'; ignoring it")
+
+    enabled = section.get("enabled", True)
+    if not isinstance(enabled, bool):
+        log.error(f"swipe_switch 'enabled' must be true or false, not '{enabled}'; swipe switch disabled")
+        return defaults
+    if not enabled:
+        return defaults
+
+    if "modifier" not in section:
+        log.error("swipe_switch requires 'modifier'; swipe switch disabled")
+        return defaults
+    modifiers = _parse_modifiers(section["modifier"], "swipe_switch")
+    if modifiers is None:
+        log.error("swipe_switch disabled: no valid 'modifier'")
+        return defaults
+
+    distance_counts = section.get("distance_counts")
+    if (
+        isinstance(distance_counts, bool)
+        or not isinstance(distance_counts, int)
+        or not 1 <= distance_counts <= _MAX_SWIPE_DISTANCE_COUNTS
+    ):
+        log.error(
+            f"swipe_switch 'distance_counts' must be an integer 1..{_MAX_SWIPE_DISTANCE_COUNTS}, "
+            f"not '{distance_counts}'; "
+            "swipe switch disabled"
+        )
+        return defaults
+
+    directions = _parse_swipe_directions(section.get("directions"))
+    if not directions:
+        log.warning("swipe_switch enabled but no valid directions; disabled")
+        return defaults
+
+    cooldown_ms = _parse_bounded_int(
+        "swipe_switch 'cooldown_ms'", "cooldown_ms", section, _COOLDOWN_MS_RANGE, defaults.cooldown_ms
+    )
+    if (
+        edge_switch.enabled
+        and modifiers != edge_switch.modifiers
+        and (modifiers in edge_switch.modifiers or edge_switch.modifiers in modifiers)
+    ):
+        log.warning(
+            "One of the swipe_switch and edge_switch modifier chords is a strict subset of the other; "
+            "the shorter chord can match as the longer one is pressed or released"
+        )
+
+    return SwipeSwitchConfig(
+        enabled=enabled,
+        modifiers=modifiers,
+        distance_counts=distance_counts,
+        cooldown_ms=cooldown_ms,
+        directions=directions,
+    )
+
+
+def _parse_swipe_directions(raw_directions: Any) -> dict[SwipeDirection, int]:
+    if not isinstance(raw_directions, dict):
+        log.error(
+            f"swipe_switch 'directions' must be a mapping of direction to host, not {type(raw_directions).__name__}"
+        )
+        return {}
+
+    result: dict[SwipeDirection, int] = {}
+    for name, host in raw_directions.items():
+        try:
+            direction = SwipeDirection(str(name).strip().lower())
+        except ValueError:
+            log.error(f"swipe_switch has unknown direction '{name}'; skipping")
+            continue
+        if not _is_valid_host(host):
+            log.error(f"swipe_switch direction '{name}' has invalid host '{host}' (expected {_HOST_RANGE}); skipping")
+            continue
+        result[direction] = host - 1
     return result
 
 

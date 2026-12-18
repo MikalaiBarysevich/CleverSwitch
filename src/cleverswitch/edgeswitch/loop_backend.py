@@ -4,13 +4,13 @@ import dataclasses
 import logging
 import threading
 from collections.abc import Callable
-from typing import Protocol
+from typing import Generic, Protocol, TypeVar
 
-from ..errors.errors import EdgeSwitchError
+from ..errors.errors import EdgeSwitchError, InputSwitchError
 from ..event.edge_touched_event import EdgeTouchedEvent
 from ..model.config.edge import Edge
 from ..topic.topics import Topics
-from .backend import EdgeBackend
+from .backend import InputSwitchBackend
 
 log = logging.getLogger(__name__)
 
@@ -30,7 +30,9 @@ class InputLoop(Protocol):
 
 
 # Called on the backend thread with (publish, stopping); must close what it opened before raising.
-LoopFactory = Callable[[Callable[[Edge], None], Callable[[], bool]], InputLoop]
+_Trigger = TypeVar("_Trigger")
+InputLoopFactory = Callable[[Callable[[_Trigger], None], Callable[[], bool]], InputLoop]
+LoopFactory = InputLoopFactory[Edge]
 
 
 @dataclasses.dataclass
@@ -43,7 +45,7 @@ class _Attempt:
     cancelled: bool = False
 
 
-class LoopEdgeBackend(EdgeBackend):
+class LoopBackend(InputSwitchBackend, Generic[_Trigger]):
     """Runs an event-driven InputLoop on its own thread.
 
     The loop is built on that thread, so the OS connection it holds belongs to the thread alone. interrupt()
@@ -53,17 +55,24 @@ class LoopEdgeBackend(EdgeBackend):
     abandoned factory returns later, its thread closes the loop instead of running it.
     """
 
+    _error = InputSwitchError
+
     def __init__(
         self,
         name: str,
-        loop_factory: LoopFactory,
-        topics: Topics,
+        loop_factory: InputLoopFactory[_Trigger],
+        publish: Callable[[_Trigger], None],
+        *,
+        label: str,
+        watching: str,
         start_timeout_s: float = START_TIMEOUT_S,
         join_timeout_s: float = JOIN_TIMEOUT_S,
     ):
         self._name = name
         self._loop_factory = loop_factory
-        self._topics = topics
+        self._publish = publish
+        self._label = label
+        self._watching = watching
         self._start_timeout_s = start_timeout_s
         self._join_timeout_s = join_timeout_s
         self._lock = threading.Lock()
@@ -75,7 +84,7 @@ class LoopEdgeBackend(EdgeBackend):
     def start(self) -> None:
         with self._lock:
             if self._closed:
-                raise EdgeSwitchError(f"{self._name} is stopped")
+                raise self._error(f"{self._name} is stopped")
             if self._thread is not None and self._thread.is_alive():
                 return
             attempt = _Attempt()
@@ -84,13 +93,13 @@ class LoopEdgeBackend(EdgeBackend):
         thread.start()
         if not attempt.ready.wait(self._start_timeout_s):
             self._abandon(attempt)
-            raise EdgeSwitchError(f"{self._name} did not start in time")
+            raise self._error(f"{self._name} did not start in time")
         if attempt.cancelled:
-            raise EdgeSwitchError(f"{self._name} is stopped")
+            raise self._error(f"{self._name} is stopped")
         if attempt.error is not None:
             thread.join(self._join_timeout_s)
-            raise EdgeSwitchError(f"{self._name} cannot start: {attempt.error}") from attempt.error
-        log.info(f"Watching screen edges ({self._name})")
+            raise self._error(f"{self._name} cannot start: {attempt.error}") from attempt.error
+        log.info(f"{self._watching} ({self._name})")
 
     def stop(self) -> None:
         with self._lock:
@@ -113,20 +122,20 @@ class LoopEdgeBackend(EdgeBackend):
                 return
             # The loop is alive but its source is gone (a compositor restarted while nothing moved).
             # Restart instead of waiting for the next device connection to notice.
-            log.info(f"Edge switch restarts: {self._name} lost its input source")
+            log.info(f"{self._label} restarts: {self._name} lost its input source")
             self._end(attempt)
             thread.join(self._join_timeout_s)
         try:
             self.start()
             self._last_revive_error = None
-        except EdgeSwitchError as e:
+        except InputSwitchError as e:
             if self._closed:
                 return
             message = str(e)
             if message != self._last_revive_error:
-                log.warning(f"Edge switch still unavailable: {message}")
+                log.warning(f"{self._label} still unavailable: {message}")
             else:
-                log.debug(f"Edge switch still unavailable: {message}")
+                log.debug(f"{self._label} still unavailable: {message}")
             self._last_revive_error = message
 
     def _run(self, attempt: _Attempt) -> None:
@@ -148,11 +157,11 @@ class LoopEdgeBackend(EdgeBackend):
             loop.run()
             if not attempt.stopping.is_set():
                 log.warning(
-                    f"Edge switch stopped: {self._name} lost its input source; retrying on the next device connection"
+                    f"{self._label} stopped: {self._name} lost its input source; retrying on the next device connection"
                 )
         except Exception as e:
             if not attempt.stopping.is_set():
-                log.warning(f"Edge switch stopped: {e!r}; retrying on the next device connection")
+                log.warning(f"{self._label} stopped: {e!r}; retrying on the next device connection")
         finally:
             with attempt.lock:
                 attempt.loop = None
@@ -180,12 +189,34 @@ class LoopEdgeBackend(EdgeBackend):
             if self._attempt is attempt:
                 self._attempt = self._thread = None
 
-    def _publish_from(self, attempt: _Attempt) -> Callable[[Edge], None]:
-        def publish(edge: Edge) -> None:
+    def _publish_from(self, attempt: _Attempt) -> Callable[[_Trigger], None]:
+        def publish(trigger: _Trigger) -> None:
             if not attempt.stopping.is_set():
-                self._topics.edge.publish(EdgeTouchedEvent(slot=0, pid=0, edge=edge))
+                self._publish(trigger)
 
         return publish
+
+
+class LoopEdgeBackend(LoopBackend[Edge]):
+    _error = EdgeSwitchError
+
+    def __init__(
+        self,
+        name: str,
+        loop_factory: LoopFactory,
+        topics: Topics,
+        start_timeout_s: float = START_TIMEOUT_S,
+        join_timeout_s: float = JOIN_TIMEOUT_S,
+    ):
+        super().__init__(
+            name,
+            loop_factory,
+            lambda edge: topics.edge.publish(EdgeTouchedEvent(slot=0, pid=0, edge=edge)),
+            label="Edge switch",
+            watching="Watching screen edges",
+            start_timeout_s=start_timeout_s,
+            join_timeout_s=join_timeout_s,
+        )
 
 
 # An InputLoop may expose health_check(); without one its run() is trusted to notice a lost source.
@@ -200,4 +231,4 @@ def _close_quietly(loop: InputLoop) -> None:
     try:
         loop.close()
     except Exception:
-        log.exception("Cannot release the edge-switch input source")
+        log.exception("Cannot release the input source")
