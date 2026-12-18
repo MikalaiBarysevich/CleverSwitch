@@ -96,6 +96,25 @@ def test_setup_context_initializes_subscribers(mocker):
     mock_init.assert_called_once()
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_setup_context_wires_swipe_subscriber_only_when_enabled(mocker, enabled):
+    mocker.patch("cleverswitch.setup.app_setup.check")
+    load = mocker.patch("cleverswitch.setup.app_setup.cfg_module.load")
+    mocker.patch("cleverswitch.setup.app_setup.signal.signal")
+    mocker.patch("cleverswitch.setup.app_setup._setup_device_cache")
+    swipe = mocker.patch("cleverswitch.setup.app_setup.SwipeSwitchSubscriber")
+    load.return_value.swipe_switch.enabled = enabled
+
+    from cleverswitch.setup.app_setup import setup_context
+
+    ctx = setup_context(_cli_args())
+
+    if enabled:
+        swipe.assert_called_once_with(ctx.config.swipe_switch, ctx.topics, ctx.shutdown.is_set)
+    else:
+        swipe.assert_not_called()
+
+
 def test_shutdown_signal_handler_sets_event(mocker):
     mock_signal = mocker.patch("cleverswitch.setup.app_setup.signal.signal")
 

@@ -34,14 +34,14 @@ def create_backend(cfg: EdgeSwitchConfig, topics: Topics) -> EdgeBackend | None:
     return None
 
 
-def _edge_detector(cfg: EdgeSwitchConfig) -> EdgeDetector:
+def create_edge_detector(cfg: EdgeSwitchConfig) -> EdgeDetector:
     return EdgeDetector(frozenset(cfg.edges), cfg.modifiers, cfg.cooldown_ms / 1000)
 
 
 # A revived backend builds a new loop, and must also start from a clean detector: the old one may still be
 # latched or armed from a hold that ended when its loop died.
 def _detector_factory(cfg: EdgeSwitchConfig) -> Callable[[], EdgeDetector]:
-    return lambda: _edge_detector(cfg)
+    return lambda: create_edge_detector(cfg)
 
 
 # A backend that cannot start yet is still returned, so it can be revived when a device connects.

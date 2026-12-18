@@ -19,8 +19,10 @@ from ..hidpp.constants import FEATURE_REPROG_CONTROLS_V4, KEY_FLAG_ANALYTICS
 from ..hotplug.backend_factory import create_backend
 from ..model.context.app_context import AppContext
 from ..registry.logi_device_registry import LogiDeviceRegistry
-from ..subscriber.edge_backend_revive_subscriber import EdgeBackendReviveSubscriber
+from ..subscriber.edge_backend_revive_subscriber import BackendReviveSubscriber
+from ..swipeswitch.backend_factory import start_swipe_switch
 from ..topic.topics import Topics
+from ..util.util import SYSTEM_WINDOWS, get_system
 from .link_manager import LinkManager
 
 log = logging.getLogger(__name__)
@@ -34,17 +36,27 @@ def discover(app_context: AppContext) -> None:
 
     log.info("Starting device discovery…")
     edge_backend = None
+    swipe_backend = None
     try:
-        edge_backend = start_edge_switch(app_context.config.edge_switch, topics)
-        if edge_backend is not None:
-            EdgeBackendReviveSubscriber(edge_backend, topics)
+        edge, swipe = app_context.config.edge_switch, app_context.config.swipe_switch
+        # Windows allows just one Raw Input target per device class in this process.
+        shared = get_system() == SYSTEM_WINDOWS and edge.enabled and swipe.enabled
+        if not shared:
+            edge_backend = start_edge_switch(edge, topics)
+            if edge_backend is not None:
+                BackendReviveSubscriber(edge_backend, topics)
         topics.hotplug.publish(HotplugResyncEvent(slot=0, pid=0))
+        swipe_backend = start_swipe_switch(swipe, topics, shared_edge=edge if shared else None)
+        if swipe_backend is not None:
+            BackendReviveSubscriber(swipe_backend, topics)
         app_context.shutdown.wait()
     finally:
-        # Edge switch first, so no switch can fire while keys are being un-diverted. Each step is isolated so
+        # Stop both gesture readers before the keys are un-diverted. Each step is isolated so
         # one failure cannot leave keys diverted or links open.
         if edge_backend is not None:
             _run_quietly("stop edge switch", edge_backend.stop)
+        if swipe_backend is not None:
+            _run_quietly("stop swipe switch", swipe_backend.stop)
         _run_quietly("stop hotplug", backend.stop)
         _run_quietly("un-divert keys", lambda: _undivert_all(app_context.device_registry, topics))
         manager.close_all()

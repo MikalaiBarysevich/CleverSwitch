@@ -11,7 +11,7 @@ The config file lives at `~/.config/cleverswitch/config.yaml` (`%USERPROFILE%\.c
 
 | Event        | When it fires                                                 |
 |--------------|---------------------------------------------------------------|
-| `switch`     | The Easy-Switch button was pressed, or an edge switch fired, and a host change was sent |
+| `switch`     | An Easy-Switch button, [edge switch](edge-switch.md), or [swipe switch](swipe-switch.md) requested a host change |
 | `connect`    | A device connected (including wake from sleep)                |
 | `disconnect` | A device disconnected (including sleep)                       |
 
@@ -25,7 +25,7 @@ Each hook receives the following environment variables:
 | `CLEVERSWITCH_DEVICE`      | `keyboard` \| `mouse`                 | The device that triggered the event                |
 | `CLEVERSWITCH_DEVICE_NAME` | e.g. `MX Keys`                        | Human-readable device name                         |
 | `CLEVERSWITCH_TARGET_HOST` | `1`, `2`, or `3`                      | Target host number (1-based; `switch` events only) |
-| `CLEVERSWITCH_SWITCH_SOURCE` | `device` \| `edge`                  | What started the switch (`switch` events only); for `edge`, `CLEVERSWITCH_DEVICE` names a keyboard when one is known (a connected one first), otherwise any named device |
+| `CLEVERSWITCH_SWITCH_SOURCE` | `device` \| `edge` \| `swipe`       | What started the switch (`switch` events only). For `edge` and `swipe`, the device variables describe a representative device: a named keyboard when available (connected first), otherwise a named mouse. |
 
 ## Configuration
 

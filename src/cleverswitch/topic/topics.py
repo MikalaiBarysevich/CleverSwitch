@@ -12,3 +12,4 @@ class Topics:
     info_progress: Topic
     hotplug: Topic = dataclasses.field(default_factory=Topic)
     edge: Topic = dataclasses.field(default_factory=Topic)
+    swipe: Topic = dataclasses.field(default_factory=Topic)

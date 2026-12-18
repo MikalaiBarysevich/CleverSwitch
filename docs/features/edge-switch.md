@@ -41,7 +41,7 @@ The trade-off: programs you run can then read keystrokes from those Logitech dev
 
 A remapper that grabs your keyboard or mouse exclusively (OpenLogi, input-remapper, keyd, kanata...) leaves the real device silent and re-sends its input through a virtual device, so CleverSwitch must be able to read that virtual device. The rule covers virtual devices that carry Logitech's vendor id, which is what OpenLogi creates; for other remappers use the `input` group.
 
-**Turning it off.** The rule has two parts: HID++ access, which CleverSwitch always needs, and the `/dev/input` part above, which only edge switch on Hyprland and KDE uses. Comment out this line to keep only HID++ access:
+**Turning it off.** The rule has two parts: HID++ access, which CleverSwitch always needs, and the `/dev/input` part above, used by edge switch on Hyprland and KDE and by [swipe switch](swipe-switch.md) on Linux. Comment out this line to keep only HID++ access:
 
 ```
 SUBSYSTEM == "input", KERNEL == "event*", GOTO="cleverswitch_input"

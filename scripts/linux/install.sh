@@ -79,20 +79,26 @@ else
     fi
 fi
 
-# ── Step 4: Autostart (optional) ─────────────────────────────────────
+# ── Step 4: Edge and swipe switches (optional) ───────────────────────
+
+SETUP_HELPER="$SCRIPT_DIR/edge_switch_setup.sh"
+if [ -f "$SETUP_HELPER" ]; then
+    # shellcheck source=edge_switch_setup.sh
+    . "$SETUP_HELPER"
+    es_configure_linux "$SCRIPT_DIR/gnome-extension" ||
+        warn "Edge switch setup failed; continuing without changes."
+    es_configure_swipe linux ||
+        warn "Swipe switch setup failed; continuing without changes."
+else
+    warn "edge_switch_setup.sh not found alongside install.sh - skipping edge and swipe setup."
+fi
+
+# ── Step 5: Autostart (optional) ─────────────────────────────────────
 
 if ask_yes_no "Start CleverSwitch automatically on login?"; then
     bash "$SCRIPT_DIR/setup_startup.sh"
 else
     info "Skipped. You can run CleverSwitch manually with: $APP_NAME"
-fi
-
-# ── Step 5: Edge switch (optional) ───────────────────────────────────
-
-if [ -f "$SCRIPT_DIR/edge_switch_setup.sh" ]; then
-    # shellcheck source=edge_switch_setup.sh
-    . "$SCRIPT_DIR/edge_switch_setup.sh"
-    es_configure_linux "$SCRIPT_DIR/gnome-extension"
 fi
 
 # ── Done ─────────────────────────────────────────────────────────────

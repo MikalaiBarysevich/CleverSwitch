@@ -37,5 +37,9 @@ class HotplugError(CleverSwitchError):
     pass
 
 
-class EdgeSwitchError(CleverSwitchError):
+class InputSwitchError(CleverSwitchError):
+    pass
+
+
+class EdgeSwitchError(InputSwitchError):
     pass

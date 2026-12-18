@@ -2,12 +2,12 @@
 #
 # 1. Grants the logged-in user raw access to Logitech receiver and device hidraw nodes without requiring
 #    root privileges. CleverSwitch needs this to talk HID++.
-# 2. Lets the logged-in user read Logitech keyboards and mice from /dev/input, so edge switch on Hyprland
-#    and KDE Plasma can see the held modifier, which CleverSwitch reads directly through libinput.
+# 2. Lets the logged-in user read Logitech keyboards and mice from /dev/input for swipe switch on Linux
+#    and edge switch on Hyprland and KDE Plasma.
 #
 # Security trade-off of part 2: any program run by the seated user can read keystrokes from these devices,
-# which bypasses the input isolation Wayland otherwise provides. If you do not use edge switch on Hyprland or
-# KDE Plasma, turn part 2 off by commenting out the line that starts with SUBSYSTEM == "input" below.
+# which bypasses the input isolation Wayland otherwise provides. If you do not use those features,
+# turn part 2 off by commenting out the line that starts with SUBSYSTEM == "input" below.
 #
 # Install:
 #   sudo cp 42-cleverswitch.rules /etc/udev/rules.d/
@@ -33,7 +33,7 @@ KERNELS=="0005:046D:*", GOTO="cleverswitch_apply"
 
 GOTO="cleverswitch_end"
 
-# ── Part 2: keyboards and mice in /dev/input, for edge switch ─────────
+# ── Part 2: keyboards and mice in /dev/input, for pointer gestures ───
 
 LABEL="cleverswitch_input"
 

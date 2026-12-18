@@ -1,5 +1,6 @@
 import logging
 import threading
+from collections.abc import Callable
 
 from ..cache.device_cache import DeviceCache
 from ..event.device_connected_event import DeviceConnectedEvent
@@ -18,11 +19,17 @@ log = logging.getLogger(__name__)
 
 class EventHookSubscriber(Subscriber):
     def __init__(
-        self, hooks_config: HooksConfig, device_registry: LogiDeviceRegistry, topics: Topics, cache: DeviceCache
+        self,
+        hooks_config: HooksConfig,
+        device_registry: LogiDeviceRegistry,
+        topics: Topics,
+        cache: DeviceCache,
+        stopping: Callable[[], bool] = lambda: False,
     ):
         self._hooks_config = hooks_config
         self._device_registry = device_registry
         self._cache = cache
+        self._stopping = stopping
         self._last_state: dict[int, bool] = {}
         self._lock = threading.Lock()
         topics.hid_event.subscribe(self)
@@ -61,7 +68,10 @@ class EventHookSubscriber(Subscriber):
             hooks.fire_disconnect(self._hooks_config, device.display_name, device.role)
 
     def _on_host_change(self, event: HostChangeEvent) -> None:
-        if event.source == SwitchSource.EDGE:
+        if self._stopping():
+            return
+        pointer_switch = event.source in (SwitchSource.EDGE, SwitchSource.SWIPE)
+        if pointer_switch:
             if not self._has_change_host_device():
                 # Nothing was sent, so reporting a switch would only mislead a hook.
                 log.debug("No device supports CHANGE_HOST; SWITCH hooks are skipped")
@@ -73,9 +83,8 @@ class EventHookSubscriber(Subscriber):
                 None,
             )
         if device is None or device.name is None or device.role is None:
-            if event.source == SwitchSource.EDGE:
-                # Only an edge switch can get here: a device switch carries its own pid/slot.
-                log.debug("No named device to report the edge switch; SWITCH hooks are skipped")
+            if pointer_switch:
+                log.debug(f"No named device to report the {event.source} switch; SWITCH hooks are skipped")
             return
         hooks.fire_switch(
             self._hooks_config, device.display_name, device.role, event.target_host, source=event.source.value
@@ -84,7 +93,7 @@ class EventHookSubscriber(Subscriber):
     def _has_change_host_device(self) -> bool:
         return any(FEATURE_CHANGE_HOST in d.available_features for d in self._device_registry.all_entries())
 
-    # An edge switch has no originating device. Keyboards come first, connected before disconnected, because
+    # A pointer switch has no originating device. Keyboards come first, connected before disconnected, because
     # hooks only fire for keyboards by default: picking a connected mouse over a disconnected keyboard would
     # silently drop the SWITCH hook.
     def _representative_device(self) -> LogiDevice | None:

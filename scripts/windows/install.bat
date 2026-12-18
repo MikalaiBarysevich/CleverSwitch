@@ -67,7 +67,19 @@ if "!PATH_PROBE!"=="!USER_PATH!" (
     echo [OK] "!INSTALL_DIR!" is already on your PATH.
 )
 
-:: ── Step 3: Startup (optional) ────────────────────────────────────────
+:: ── Step 3: Edge and swipe switches (optional) ───────────────────────
+
+set "EDGE_SETUP=!SCRIPT_DIR!configure_edge_switch.ps1"
+if exist "!EDGE_SETUP!" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "!EDGE_SETUP!"
+    if errorlevel 1 (
+        echo [WARN] configure_edge_switch.ps1 failed - continuing without changing configuration.
+    )
+) else (
+    echo [WARN] configure_edge_switch.ps1 not found alongside install.bat - skipping edge and swipe setup.
+)
+
+:: ── Step 4: Startup (optional) ────────────────────────────────────────
 
 set /p "STARTUP_CHOICE=Start CleverSwitch automatically on login? [y/n]: "
 if /i "!STARTUP_CHOICE!"=="y" (
@@ -79,15 +91,6 @@ if /i "!STARTUP_CHOICE!"=="y" (
     )
 ) else (
     echo [INFO] Skipped. You can run CleverSwitch manually with: %APP_NAME%
-)
-
-:: ── Step 4: Edge switch (optional) ───────────────────────────────────
-
-set "EDGE_SETUP=!SCRIPT_DIR!configure_edge_switch.ps1"
-if exist "!EDGE_SETUP!" (
-    powershell -NoProfile -ExecutionPolicy Bypass -File "!EDGE_SETUP!"
-) else (
-    echo [WARN] configure_edge_switch.ps1 not found alongside install.bat - skipping edge switch setup.
 )
 
 :: ── Done ─────────────────────────────────────────────────────────────

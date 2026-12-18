@@ -91,21 +91,26 @@ BINARY_PATH="$(command -v "$APP_NAME" 2>/dev/null || true)"
 
 ok "CleverSwitch installed at: $BINARY_PATH"
 
-# ── Step 5: Launch at startup (optional) ─────────────────────────────
-
-if ask_yes_no "Start CleverSwitch automatically on login?"; then
-    bash "$SCRIPT_DIR/setup_startup.command"
-else
-    info "Skipped. You can run CleverSwitch manually with: cleverswitch"
-fi
-
-# ── Step 6: Edge switch (optional) ───────────────────────────────────
+# ── Step 5: Edge and swipe switches (optional) ───────────────────────
 
 SETUP_HELPER="$PROJECT_DIR/scripts/edge_switch_setup.sh"
 if [ -f "$SETUP_HELPER" ]; then
     # shellcheck source=edge_switch_setup.sh
     . "$SETUP_HELPER"
-    es_configure_macos
+    es_configure_macos ||
+        warn "Edge switch setup failed; continuing without changes."
+    es_configure_swipe macos ||
+        warn "Swipe switch setup failed; continuing without changes."
+else
+    warn "$SETUP_HELPER not found - skipping edge and swipe setup."
+fi
+
+# ── Step 6: Launch at startup (optional) ─────────────────────────────
+
+if ask_yes_no "Start CleverSwitch automatically on login?"; then
+    bash "$SCRIPT_DIR/setup_startup.command"
+else
+    info "Skipped. You can run CleverSwitch manually with: cleverswitch"
 fi
 
 # ── Done ─────────────────────────────────────────────────────────────
