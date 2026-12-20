@@ -138,6 +138,38 @@ def test_replacing_keeps_the_comment_below_the_block(tmp_path):
     assert stat.S_IMODE(config.stat().st_mode) == 0o640, "the rewrite must keep the file mode"
 
 
+def test_replacing_drops_stale_yaml_after_a_column_zero_comment_inside_the_block(tmp_path):
+    config = tmp_path / CONFIG
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        "edge_switch:\n"
+        "  enabled: true\n"
+        "  modifier: alt\n"
+        "# Keep this note\n"
+        "  edges:\n"
+        "    left: 3\n"
+        "    right: 2\n"
+        "\n"
+        "hooks:\n"
+        "  h:\n"
+        "    path: /bin/true\n"
+        "    type: CONNECT\n"
+    )
+
+    result = _run(tmp_path, "y\n1\n2\n\n\n\ny\n")
+
+    assert result.returncode == 0, result.stderr
+    text = config.read_text()
+    assert "# Keep this note" in text
+    assert "left: 3" not in text
+    assert "right: 2" not in text
+    assert text.count("edge_switch:") == 1
+    cfg, data = _edge_switch(tmp_path)
+    assert cfg.modifiers == Modifier.CTRL
+    assert cfg.edges == {Edge.LEFT: 1}
+    assert data["hooks"] == {"h": {"path": "/bin/true", "type": "CONNECT"}}
+
+
 def test_refusing_the_replacement_leaves_the_file_alone(tmp_path):
     config = tmp_path / CONFIG
     config.parent.mkdir(parents=True)
