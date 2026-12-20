@@ -44,7 +44,9 @@ class HidChannel(Thread):
         self._connected_signal = threading.Event()
         self._ever_connected: bool = False
         self._grace_deadline = time.monotonic() + _FIRST_CONNECT_GRACE
-        self._stop = threading.Event()
+        # Not `_stop`: Thread._stop is an internal method on Python 3.11/12, and an instance
+        # attribute with that name shadows it, making join()/is_alive() raise TypeError.
+        self._stop_event = threading.Event()
         self._wake = threading.Event()
         # Set by a failed write on the write-drain thread; the reader thread acts on it, so only the
         # reader ever changes connection state.
@@ -97,9 +99,9 @@ class HidChannel(Thread):
     def run(self):
         # The reader owns its handle end to end: hid_close's CancelIo only cancels I/O issued by
         # the calling thread, so closing from anywhere else can leave the kernel writing into
-        # freed heap. close() sets _stop and joins instead of touching the transport.
+        # freed heap. close() sets _stop_event and joins instead of touching the transport.
         try:
-            while not self._stop.is_set():
+            while not self._stop_event.is_set():
                 self._step()
         finally:
             self._close_transport()
@@ -127,7 +129,7 @@ class HidChannel(Thread):
         try:
             hid_event = self._transport.read()
         except TransportError:
-            if self._stop.is_set():
+            if self._stop_event.is_set():
                 return
             log.debug(f"Device disconnected pid=0x{self._device_info.pid:04X}")
             self._lost()
@@ -237,12 +239,12 @@ class HidChannel(Thread):
             self._reopen_requested.set()
 
     def close(self):
-        self._stop.set()
+        self._stop_event.set()
         self._wake.set()
         if threading.current_thread() is self:
             return  # run()'s finally closes the handle on the way out
-        # Started, not alive: the reader may exit between _stop.set() and here, and has then already
-        # closed its handle.
+        # Started, not alive: the reader may exit between _stop_event.set() and here, and has
+        # then already closed its handle.
         if self.ident is not None:
             self.join(timeout=_CLOSE_JOIN_TIMEOUT)
             if not self.is_alive():
