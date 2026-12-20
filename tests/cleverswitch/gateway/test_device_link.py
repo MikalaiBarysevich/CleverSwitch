@@ -135,6 +135,53 @@ def test_write_falls_back_to_hid_when_gatt_declines():
     hid_channels[0].submit.assert_called_once_with(MSG)
 
 
+def test_write_callback_runs_after_the_actual_attempt_not_before():
+    events = []
+    hid_channel = _hid_channel(connected=True)
+    hid_channel.submit.side_effect = lambda _msg: events.append("attempt")
+    link, _, _, _ = _make_link([hid_channel])
+
+    def callback():
+        events.append("callback")
+
+    link.notify(WriteEvent(slot=1, pid=BOLT_PID, hid_message=MSG, on_attempted=callback))
+
+    assert events == ["attempt", "callback"]
+
+
+def test_write_callback_runs_when_router_selects_nothing():
+    router = MagicMock(spec=WriteRouter)
+    router.select.return_value = None
+    link, _, _, _ = _make_link(router=router)
+    callback = MagicMock()
+
+    link.notify(WriteEvent(slot=1, pid=BOLT_PID, hid_message=MSG, on_attempted=callback))
+
+    callback.assert_called_once_with()
+
+
+def test_write_callback_runs_even_when_the_attempt_raises():
+    hid_channel = _hid_channel(connected=True)
+    hid_channel.submit.side_effect = RuntimeError("write failed")
+    link, _, _, _ = _make_link([hid_channel])
+    callback = MagicMock()
+
+    with pytest.raises(RuntimeError):
+        link.notify(WriteEvent(slot=1, pid=BOLT_PID, hid_message=MSG, on_attempted=callback))
+
+    callback.assert_called_once_with()
+
+
+def test_write_callback_is_not_called_for_another_pid():
+    link, _, _, hid_channels = _make_link()
+    callback = MagicMock()
+
+    link.notify(WriteEvent(slot=1, pid=0x9999, hid_message=MSG, on_attempted=callback))
+
+    callback.assert_not_called()
+    hid_channels[0].submit.assert_not_called()
+
+
 # ── Presence ─────────────────────────────────────────────────────────────────
 
 
@@ -252,6 +299,20 @@ def test_repeated_reports_without_change_emit_nothing():
     link.on_hid_state_changed()
 
     listener.emit.assert_not_called()
+
+
+def test_present_tracks_transport_presence():
+    hid_channel = _hid_channel()
+    link, _, _, _ = _make_link([hid_channel])
+    assert not link.present
+
+    hid_channel.connected = True
+    link.on_hid_state_changed()
+    assert link.present
+
+    hid_channel.connected = False
+    link.on_hid_state_changed()
+    assert not link.present
 
 
 # ── GATT follows presence ────────────────────────────────────────────────────

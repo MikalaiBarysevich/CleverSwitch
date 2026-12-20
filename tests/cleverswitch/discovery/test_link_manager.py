@@ -140,3 +140,11 @@ def test_close_all_closes_every_link_and_ignores_later_events():
     for link in f.links.values():
         link.close.assert_called_once_with()
         link.update.assert_not_called()
+
+
+def test_link_for_returns_the_created_link_or_none():
+    f = _Fixture({BOLT_PID: [_info(BOLT_PID)]})
+    f.manager.notify(HotplugResyncEvent(slot=0, pid=0))
+
+    assert f.manager.link_for(BOLT_PID) is f.links[BOLT_PID]
+    assert f.manager.link_for(BT_PID) is None

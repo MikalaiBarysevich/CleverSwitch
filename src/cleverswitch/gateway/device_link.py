@@ -114,13 +114,24 @@ class DeviceLink(Subscriber):
                 else:
                     self._gatt.deactivate()
 
+    @property
+    def present(self) -> bool:
+        with self._lock:
+            return self._present
+
     def on_gatt_state(self, up: bool) -> None:
         self._listener.emit(LinkChannelChangedEvent(slot=0, pid=self._pid, channel=CHANNEL_GATT, up=up))
 
     def notify(self, event) -> None:
         if not isinstance(event, WriteEvent) or event.pid != self._pid:
             return
-        msg = event.hid_message
+        try:
+            self._attempt_write(event.hid_message)
+        finally:
+            if event.on_attempted is not None:
+                event.on_attempted()
+
+    def _attempt_write(self, msg: bytes) -> None:
         if self._gatt is not None and self._gatt.write(msg):
             return
         hid_channel = self._router.select(msg, list(self._hid_channels))

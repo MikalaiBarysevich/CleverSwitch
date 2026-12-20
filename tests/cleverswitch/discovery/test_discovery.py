@@ -2,26 +2,92 @@
 
 from __future__ import annotations
 
+import logging
 import threading
+import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 from cleverswitch.discovery.discovery import _undivert_all, discover
+from cleverswitch.discovery.link_manager import LinkManager
 from cleverswitch.errors.errors import HotplugError
 from cleverswitch.event.hotplug_resync_event import HotplugResyncEvent
 from cleverswitch.event.set_report_flag_event import SetReportFlagEvent
+from cleverswitch.gateway.device_link import DeviceLink
+from cleverswitch.gateway.gatt_channel import GattChannel
+from cleverswitch.gateway.hid_channel import HidChannel
+from cleverswitch.gateway.write_router import WriteRouter
 from cleverswitch.hidpp.constants import (
     BOLT_PID,
+    CONNECTION_RECEIVER,
     FEATURE_CHANGE_HOST,
     FEATURE_REPROG_CONTROLS_V4,
+    HOST_SWITCH_CIDS,
     KEY_FLAG_ANALYTICS,
+    KEY_FLAG_DIVERTABLE,
 )
+from cleverswitch.hidpp.transport import HidDeviceInfo
+from cleverswitch.listener.event_listener import EventListener
 from cleverswitch.model.context.app_context import AppContext
 from cleverswitch.model.logi_device import ROLE_KEYBOARD, ROLE_MOUSE, LogiDevice
 from cleverswitch.registry.logi_device_registry import LogiDeviceRegistry
+from cleverswitch.subscriber.set_report_flag_subscriber import SetReportFlagSubscriber
 from cleverswitch.topic.topic import Topic
 from cleverswitch.topic.topics import Topics
+
+BT_PID = 0xB35B
+
+
+def _make_topics(flags=None, write=None):
+    return Topics(
+        hid_event=MagicMock(spec=Topic),
+        write=write if write is not None else MagicMock(spec=Topic),
+        device_info=MagicMock(spec=Topic),
+        flags=flags if flags is not None else MagicMock(spec=Topic),
+        info_progress=MagicMock(spec=Topic),
+    )
+
+
+def _make_device(*, wpid=0x407B, pid=BOLT_PID, slot=1, role=ROLE_KEYBOARD, features=None, supported_flags=None):
+    if features is None:
+        features = {FEATURE_REPROG_CONTROLS_V4: 8, FEATURE_CHANGE_HOST: 9}
+    if supported_flags is None:
+        supported_flags = {KEY_FLAG_DIVERTABLE}
+    return LogiDevice(
+        wpid=wpid,
+        pid=pid,
+        slot=slot,
+        role=role,
+        available_features=features,
+        supported_flags=set(supported_flags),
+    )
+
+
+def _active_link(topics, pid=BOLT_PID, gatt=None):
+    listener = MagicMock(spec=EventListener)
+    link = DeviceLink(pid, CONNECTION_RECEIVER, topics, listener, WriteRouter())
+    channel = MagicMock(spec=HidChannel)
+    channel.connected = True
+    link.attach(lambda _info: channel, gatt)
+    info = HidDeviceInfo(
+        path=b"/dev/hidraw0",
+        vid=0x046D,
+        pid=pid,
+        usage_page=0xFF00,
+        usage=0x0002,
+        connection_type=CONNECTION_RECEIVER,
+    )
+    link.update([info])
+    link.on_hid_state_changed()
+    return link, channel
+
+
+def _manager_for(links):
+    manager = MagicMock(spec=LinkManager)
+    manager.link_for.side_effect = lambda pid: links.get(pid)
+    return manager
 
 
 def _make_app_context(shutdown=None, registry=None, topics=None):
@@ -30,13 +96,7 @@ def _make_app_context(shutdown=None, registry=None, topics=None):
     if registry is None:
         registry = LogiDeviceRegistry()
     if topics is None:
-        topics = Topics(
-            hid_event=MagicMock(spec=Topic),
-            write=MagicMock(spec=Topic),
-            device_info=MagicMock(spec=Topic),
-            flags=MagicMock(spec=Topic),
-            info_progress=MagicMock(spec=Topic),
-        )
+        topics = _make_topics()
     config = MagicMock()
     config.arguments_settings.verbose_extra = False
     return AppContext(device_registry=registry, topics=topics, config=config, shutdown=shutdown)
@@ -87,9 +147,10 @@ def test_discover_resyncs_after_the_backend_is_registered(mocker):
 
 
 def test_discover_tears_down_in_order_on_shutdown(mocker):
-    _, _, _, order = _patch_wiring(mocker)
+    manager_cls, _, undivert, order = _patch_wiring(mocker)
+    ctx = _stopped_context()
 
-    discover(_stopped_context())
+    discover(ctx)
 
     assert [c[0] for c in order.mock_calls] == [
         "backend_start",
@@ -99,6 +160,7 @@ def test_discover_tears_down_in_order_on_shutdown(mocker):
         "undivert",
         "close_all",
     ]
+    undivert.assert_called_once_with(ctx.device_registry, ctx.topics, manager_cls.return_value)
 
 
 def test_discover_starts_edge_switch_from_config(mocker):
@@ -205,83 +267,241 @@ def test_discover_propagates_a_backend_that_cannot_start(mocker):
 # ── _undivert_all ─────────────────────────────────────────────────────────────
 
 
-def test_undivert_all_publishes_set_report_flag_event_with_enable_false(mocker):
-    mocker.patch("cleverswitch.discovery.discovery.time.sleep")
-    registry = LogiDeviceRegistry()
-    device = LogiDevice(
-        wpid=0x407B,
-        pid=BOLT_PID,
-        slot=1,
-        role=ROLE_KEYBOARD,
-        available_features={FEATURE_REPROG_CONTROLS_V4: 8, FEATURE_CHANGE_HOST: 9},
-    )
-    registry.register(0x407B, device)
-    divert_topic = MagicMock()
-    topics = Topics(
-        hid_event=MagicMock(spec=Topic),
-        write=MagicMock(spec=Topic),
-        device_info=MagicMock(spec=Topic),
-        flags=divert_topic,
-        info_progress=MagicMock(spec=Topic),
-    )
+def _pipeline(registry):
+    flags = Topic()
+    write = Topic()
+    topics = _make_topics(flags=flags, write=write)
+    SetReportFlagSubscriber(registry, topics)
+    return topics, flags, write
 
-    _undivert_all(registry, topics)
+
+def _start_worker(registry, topics, manager, timeout=5.0):
+    worker = threading.Thread(
+        target=_undivert_all,
+        args=(registry, topics, manager),
+        kwargs={"timeout": timeout},
+        daemon=True,
+    )
+    worker.start()
+    return worker
+
+
+def test_undivert_all_publishes_set_report_flag_event_with_enable_false():
+    registry = LogiDeviceRegistry()
+    device = _make_device()
+    registry.register(device.wpid, device)
+    divert_topic = MagicMock(spec=Topic)
+    topics = _make_topics(flags=divert_topic)
+    manager = MagicMock(spec=LinkManager)
+    manager.link_for.return_value = SimpleNamespace(present=True)
+
+    def publish(event):
+        assert isinstance(event, SetReportFlagEvent)
+        assert event.enable is False
+        for _ in event.cids:
+            event.on_write_attempted()
+
+    divert_topic.publish.side_effect = publish
+
+    _undivert_all(registry, topics, manager, timeout=0.1)
 
     divert_topic.publish.assert_called_once()
     event = divert_topic.publish.call_args[0][0]
-    assert isinstance(event, SetReportFlagEvent)
-    assert event.enable is False
+    assert event.cids == set(HOST_SWITCH_CIDS)
+    assert event.on_write_attempted is not None
 
 
-def test_undivert_all_skips_device_without_reprog_feature(mocker):
-    mocker.patch("cleverswitch.discovery.discovery.time.sleep")
+def test_undivert_all_waits_for_actual_link_write_attempts_before_returning():
     registry = LogiDeviceRegistry()
-    device = LogiDevice(
-        wpid=0x407B,
-        pid=BOLT_PID,
-        slot=2,
-        role=ROLE_MOUSE,
-        available_features={FEATURE_CHANGE_HOST: 9},
-    )
-    registry.register(0x407B, device)
-    divert_topic = MagicMock()
-    topics = Topics(
-        hid_event=MagicMock(spec=Topic),
-        write=MagicMock(spec=Topic),
-        device_info=MagicMock(spec=Topic),
-        flags=divert_topic,
-        info_progress=MagicMock(spec=Topic),
-    )
+    device = _make_device()
+    registry.register(device.wpid, device)
+    topics, _, _ = _pipeline(registry)
+    link, channel = _active_link(topics)
+    first_attempt = threading.Event()
+    release = threading.Event()
+    written = []
 
-    _undivert_all(registry, topics)
+    def submit(msg):
+        written.append(msg)
+        if len(written) == 1:
+            first_attempt.set()
+            release.wait(1.0)
 
-    divert_topic.publish.assert_not_called()
+    channel.submit.side_effect = submit
+    worker = _start_worker(registry, topics, _manager_for({device.pid: link}), timeout=1.0)
+    try:
+        assert first_attempt.wait(1.0)
+        worker.join(timeout=0.1)
+        assert worker.is_alive(), "shutdown must wait until the in-flight write attempt returns"
+    finally:
+        release.set()
+        worker.join(timeout=1.0)
+
+    assert not worker.is_alive()
+    assert len(written) == len(HOST_SWITCH_CIDS)
 
 
-def test_undivert_all_skips_device_with_analytics_flag(mocker):
-    mocker.patch("cleverswitch.discovery.discovery.time.sleep")
+def test_undivert_all_waits_for_every_device_on_shared_and_separate_links():
     registry = LogiDeviceRegistry()
-    device = LogiDevice(
-        wpid=0x407B,
-        pid=BOLT_PID,
-        slot=1,
-        role=ROLE_KEYBOARD,
-        available_features={FEATURE_REPROG_CONTROLS_V4: 8, FEATURE_CHANGE_HOST: 9},
-    )
-    device.supported_flags = {KEY_FLAG_ANALYTICS}
-    registry.register(0x407B, device)
-    divert_topic = MagicMock()
-    topics = Topics(
-        hid_event=MagicMock(spec=Topic),
-        write=MagicMock(spec=Topic),
-        device_info=MagicMock(spec=Topic),
-        flags=divert_topic,
-        info_progress=MagicMock(spec=Topic),
-    )
+    keyboard = _make_device(wpid=0x407B, pid=BOLT_PID, slot=1)
+    mouse = _make_device(wpid=0x4082, pid=BOLT_PID, slot=2, role=ROLE_MOUSE)
+    bluetooth = _make_device(wpid=0x408A, pid=BT_PID, slot=0xFF)
+    for device in (keyboard, mouse, bluetooth):
+        registry.register(device.wpid, device)
+    topics, _, _ = _pipeline(registry)
+    bolt_link, bolt_channel = _active_link(topics, pid=BOLT_PID)
+    bt_link, bt_channel = _active_link(topics, pid=BT_PID)
+    bt_attempt = threading.Event()
+    release = threading.Event()
+    bt_written = []
 
-    _undivert_all(registry, topics)
+    def submit_bt(msg):
+        bt_written.append(msg)
+        if len(bt_written) == 1:
+            bt_attempt.set()
+            release.wait(1.0)
 
-    divert_topic.publish.assert_not_called()
+    bt_channel.submit.side_effect = submit_bt
+    manager = _manager_for({BOLT_PID: bolt_link, BT_PID: bt_link})
+    worker = _start_worker(registry, topics, manager, timeout=1.0)
+    try:
+        assert bt_attempt.wait(1.0)
+        worker.join(timeout=0.1)
+        assert worker.is_alive(), "one slow link must not end the wait while other attempts are pending"
+    finally:
+        release.set()
+        worker.join(timeout=1.0)
+
+    assert not worker.is_alive()
+    assert bolt_channel.submit.call_count == 2 * len(HOST_SWITCH_CIDS)
+    assert len(bt_written) == len(HOST_SWITCH_CIDS)
+
+
+def test_undivert_all_completes_when_a_link_write_raises():
+    registry = LogiDeviceRegistry()
+    device = _make_device(wpid=0x408A, pid=BT_PID, slot=0xFF)
+    registry.register(device.wpid, device)
+    topics, _, _ = _pipeline(registry)
+    gatt = MagicMock(spec=GattChannel)
+    gatt.write.side_effect = RuntimeError("BLE stack failed")
+    link, channel = _active_link(topics, pid=BT_PID, gatt=gatt)
+    worker = _start_worker(registry, topics, _manager_for({device.pid: link}), timeout=5.0)
+
+    worker.join(timeout=1.0)
+
+    assert not worker.is_alive(), "a failed write attempt must still release the shutdown wait"
+    assert gatt.write.call_count == len(HOST_SWITCH_CIDS)
+    channel.submit.assert_not_called()
+
+
+def test_undivert_all_wait_is_bounded_and_logs_outstanding_attempts(caplog):
+    registry = LogiDeviceRegistry()
+    device = _make_device()
+    registry.register(device.wpid, device)
+    topics, _, _ = _pipeline(registry)
+    link, channel = _active_link(topics)
+    release = threading.Event()
+    started = threading.Event()
+
+    def submit(_msg):
+        started.set()
+        release.wait(1.0)
+
+    channel.submit.side_effect = submit
+    try:
+        with caplog.at_level(logging.WARNING):
+            begin = time.monotonic()
+            _undivert_all(registry, topics, _manager_for({device.pid: link}), timeout=0.1)
+            elapsed = time.monotonic() - begin
+        assert started.wait(1.0)
+        assert 0.09 <= elapsed < 2.0
+        assert f"3 of {len(HOST_SWITCH_CIDS)} not attempted" in caplog.text
+    finally:
+        release.set()
+
+
+def test_undivert_all_skips_missing_link_without_waiting(caplog):
+    registry = LogiDeviceRegistry()
+    device = _make_device()
+    registry.register(device.wpid, device)
+    topics = _make_topics()
+    manager = MagicMock(spec=LinkManager)
+    manager.link_for.return_value = None
+
+    begin = time.monotonic()
+    with caplog.at_level(logging.DEBUG):
+        _undivert_all(registry, topics, manager, timeout=5.0)
+
+    assert time.monotonic() - begin < 0.5
+    topics.flags.publish.assert_not_called()
+    assert "Skipping un-divert" in caplog.text
+
+
+def test_undivert_all_skips_disconnected_link_without_waiting():
+    registry = LogiDeviceRegistry()
+    device = _make_device()
+    registry.register(device.wpid, device)
+    topics = _make_topics()
+    manager = MagicMock(spec=LinkManager)
+    manager.link_for.return_value = SimpleNamespace(present=False)
+
+    begin = time.monotonic()
+    _undivert_all(registry, topics, manager, timeout=5.0)
+
+    assert time.monotonic() - begin < 0.5
+    topics.flags.publish.assert_not_called()
+
+
+def test_undivert_all_skips_device_without_reprog_feature():
+    registry = LogiDeviceRegistry()
+    device = _make_device(slot=2, role=ROLE_MOUSE, features={FEATURE_CHANGE_HOST: 9})
+    registry.register(device.wpid, device)
+    topics = _make_topics()
+    manager = MagicMock(spec=LinkManager)
+
+    _undivert_all(registry, topics, manager, timeout=5.0)
+
+    topics.flags.publish.assert_not_called()
+    manager.link_for.assert_not_called()
+
+
+def test_undivert_all_skips_device_without_divertable_flag():
+    registry = LogiDeviceRegistry()
+    device = _make_device(supported_flags=set())
+    registry.register(device.wpid, device)
+    topics = _make_topics()
+    manager = MagicMock(spec=LinkManager)
+
+    _undivert_all(registry, topics, manager, timeout=5.0)
+
+    topics.flags.publish.assert_not_called()
+    manager.link_for.assert_not_called()
+
+
+def test_undivert_all_skips_device_with_analytics_flag():
+    registry = LogiDeviceRegistry()
+    device = _make_device(supported_flags={KEY_FLAG_ANALYTICS, KEY_FLAG_DIVERTABLE})
+    registry.register(device.wpid, device)
+    topics = _make_topics()
+    manager = MagicMock(spec=LinkManager)
+
+    _undivert_all(registry, topics, manager, timeout=5.0)
+
+    topics.flags.publish.assert_not_called()
+    manager.link_for.assert_not_called()
+
+
+def test_undivert_all_with_no_devices_returns_without_waiting():
+    registry = LogiDeviceRegistry()
+    topics = _make_topics()
+    manager = MagicMock(spec=LinkManager)
+
+    begin = time.monotonic()
+    _undivert_all(registry, topics, manager, timeout=5.0)
+
+    assert time.monotonic() - begin < 0.5
+    topics.flags.publish.assert_not_called()
+    manager.link_for.assert_not_called()
 
 
 def test_discover_revives_edge_switch_on_device_connection(mocker):

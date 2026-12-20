@@ -49,6 +49,13 @@ discovery.discover()
             └── TransportDisconnectedEvent(pid) → TransportDisconnectionSubscriber fans out one
                   DeviceConnectedEvent(link_established=False) per registered device on that pid
 
+## Shutdown
+
+`discovery.discover()` waits for the shutdown event, then stops both gesture readers, stops the
+hotplug backend, publishes un-divert requests, waits boundedly for every present link to attempt
+its writes, and closes all links. `SetReportFlagSubscriber` ignores `enable=True` requests once
+shutdown is set. See [shutdown.md](shutdown.md) for the per-link wait and edge cases.
+
 DeviceConnectionSubscriber.notify(DeviceConnectedEvent)
   ├── idempotence: skips if logi_device.connected == event.link_established and (slot, pid) equal the
   │     event's (absorbs duplicates, e.g. from the disconnect fan-out)
