@@ -74,7 +74,7 @@ class InfoTask(ABC, Subscriber, Thread):
             success = already_done or self._step_name not in self._device.pending_steps
             if not success and self._error_replied:
                 self._aborted.wait(ERROR_RETRY_DELAY)
-            if success:
+            if success and self._device.connected:
                 self._fire_dependent_steps()
             if self._aborted.is_set() and not success:
                 log.debug(f"{self._step_name} for wpid=0x{self._device.wpid:04X} aborted: device disconnected")

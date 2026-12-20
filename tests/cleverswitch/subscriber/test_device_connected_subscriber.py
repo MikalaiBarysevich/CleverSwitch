@@ -569,6 +569,7 @@ def test_new_connection_evicts_connected_entry_owning_same_address():
     assert registry.get_by_wpid(0x4000) is None
     assert registry.get_by_wpid(WPID) is not None
     assert [d.wpid for d in registry.all_entries()] == [WPID]
+    assert stale.connected is False
 
 
 def test_cached_connect_evicts_connected_entry_at_new_address():
@@ -589,7 +590,51 @@ def test_cached_connect_evicts_connected_entry_at_new_address():
     assert registry.get_by_wpid(0x4000) is None
     assert registry.get_by_wpid(WPID) is cached
     assert (cached.slot, cached.pid) == (3, PID)
+    assert stale.connected is False
     topics.flags.publish.assert_called_once()
+
+
+def test_cached_device_has_current_address_before_registry_publication(mocker):
+    registry = LogiDeviceRegistry()
+    topics = _make_topics()
+    cache = _make_cache()
+    cached = _make_device(pending_steps=set())
+    cached.pid = 0xC52B
+    cached.slot = 1
+    cached.connected = False
+    cache.find_by_wpid.return_value = cached
+    original_register = registry.register
+    observed = []
+
+    def observing_register(wpid, entry):
+        observed.append((wpid, entry.slot, entry.pid))
+        original_register(wpid, entry)
+
+    mocker.patch.object(registry, "register", side_effect=observing_register)
+    sub = DeviceConnectionSubscriber(registry, topics, cache)
+
+    sub.notify(DeviceConnectedEvent(slot=3, pid=PID, link_established=True, wpid=WPID, device_type=1))
+
+    assert observed == [(WPID, 3, PID)]
+
+
+def test_cached_connect_evicts_stale_owner_once(mocker):
+    registry = LogiDeviceRegistry()
+    topics = _make_topics()
+    cache = _make_cache()
+    stale = LogiDevice(wpid=0x4000, pid=PID, slot=3, role=ROLE_MOUSE, available_features={}, connected=True)
+    registry.register(0x4000, stale)
+    cached = _make_device(pending_steps=set())
+    cached.pid = 0xC52B
+    cached.slot = 1
+    cached.connected = False
+    cache.find_by_wpid.return_value = cached
+    sub = DeviceConnectionSubscriber(registry, topics, cache)
+    evict = mocker.spy(sub, "_evict_stale")
+
+    sub.notify(DeviceConnectedEvent(slot=3, pid=PID, link_established=True, wpid=WPID, device_type=1))
+
+    evict.assert_called_once_with(PID, 3, WPID)
 
 
 # ── Delayed old-address disconnects ──────────────────────────────────────────

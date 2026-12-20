@@ -40,6 +40,9 @@ class DeviceConnectionSubscriber(Subscriber):
                 return
             if logi_device.connected == event.link_established and same_address:
                 return
+            if event.link_established:
+                self._evict_stale(event.pid, event.slot, event.wpid)
+                self._move_to_event_address(logi_device, event)
             self._reconnection(event, logi_device)
             return
 
@@ -52,10 +55,25 @@ class DeviceConnectionSubscriber(Subscriber):
         cached_device = self._cache.find_by_wpid(event.wpid)
         if cached_device is not None:
             self._evict_stale(event.pid, event.slot, event.wpid)
+            # Update the stale cached address before publishing the entry so concurrent readers
+            # never observe the cached device at its old address.
+            self._move_to_event_address(cached_device, event)
             self._device_registry.register(event.wpid, cached_device)
             self._reconnection(event, cached_device)
         else:
             self._new_connection(event)
+
+    def _move_to_event_address(self, logi_device: LogiDevice, event: DeviceConnectedEvent) -> None:
+        if (logi_device.slot, logi_device.pid) == (event.slot, event.pid):
+            return
+        label = logi_device.display_name
+        name = f"'{label}'" if label is not None else f"Device wpid=0x{event.wpid:04X}"
+        log.info(
+            f"{name} moved from slot={logi_device.slot} pid=0x{logi_device.pid:04X} "
+            f"to slot={event.slot} pid=0x{event.pid:04X}"
+        )
+        logi_device.slot = event.slot
+        logi_device.pid = event.pid
 
     def _reconnection(self, event: DeviceConnectedEvent, logi_device: LogiDevice) -> None:
         label = logi_device.display_name
@@ -68,16 +86,6 @@ class DeviceConnectionSubscriber(Subscriber):
         logi_device.connected = event.link_established
         if not event.link_established:
             return
-
-        self._evict_stale(event.pid, event.slot, event.wpid)
-
-        if (logi_device.slot, logi_device.pid) != (event.slot, event.pid):
-            log.info(
-                f"{name} moved from slot={logi_device.slot} pid=0x{logi_device.pid:04X} "
-                f"to slot={event.slot} pid=0x{event.pid:04X}"
-            )
-            logi_device.slot = event.slot
-            logi_device.pid = event.pid
 
         if FEATURE_REPROG_CONTROLS_V4 in logi_device.available_features:
             self._topics.flags.publish(
@@ -144,4 +152,6 @@ class DeviceConnectionSubscriber(Subscriber):
         for entry in self._device_registry.all_entries():
             if entry.pid == pid and entry.slot == slot and entry.wpid != wpid:
                 log.debug(f"Evicting '{entry.display_name}' wpid=0x{entry.wpid:04X}: replaced in slot={slot}")
+                # A displaced owner must not keep the orchestrator retrying its old tasks.
+                entry.connected = False
                 self._device_registry.unregister(entry.wpid)

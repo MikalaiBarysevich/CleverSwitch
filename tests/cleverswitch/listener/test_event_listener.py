@@ -115,7 +115,7 @@ def test_emit_publishes_typed_event_without_parsing(mocker):
     topics = _make_topics()
     listener = EventListener(_device_info(), topics)
     parse_spy = mocker.patch("cleverswitch.listener.event_listener.parse")
-    event = TransportDisconnectedEvent(slot=0, pid=BOLT_PID)
+    event = TransportDisconnectedEvent(slot=0, pid=BOLT_PID, connection_type=CONNECTION_RECEIVER)
     listener.start()
 
     listener.emit(event)
@@ -128,7 +128,7 @@ def test_emit_publishes_typed_event_without_parsing(mocker):
 def test_emit_keeps_order_with_raw_reports():
     topics = _make_topics()
     listener = EventListener(_device_info(), topics)
-    event = TransportDisconnectedEvent(slot=0, pid=BOLT_PID)
+    event = TransportDisconnectedEvent(slot=0, pid=BOLT_PID, connection_type=CONNECTION_RECEIVER)
     listener.listen(bytes([REPORT_LONG, 0x01, 0x05, 0x00]) + bytes(16))
     listener.emit(event)
 

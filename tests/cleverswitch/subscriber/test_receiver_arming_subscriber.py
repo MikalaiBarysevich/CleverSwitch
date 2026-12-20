@@ -55,7 +55,9 @@ def test_bluetooth_connect_is_ignored():
 
 def test_other_events_are_ignored():
     topics = _make_topics()
-    ReceiverArmingSubscriber(topics).notify(TransportDisconnectedEvent(slot=0, pid=BOLT_PID))
+    ReceiverArmingSubscriber(topics).notify(
+        TransportDisconnectedEvent(slot=0, pid=BOLT_PID, connection_type=CONNECTION_RECEIVER)
+    )
     topics.write.publish.assert_not_called()
 
 

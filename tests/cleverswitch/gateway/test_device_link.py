@@ -159,7 +159,7 @@ def test_emits_disconnected_when_the_collection_closes():
     hid_channel.connected = False
     link.on_hid_state_changed()
 
-    assert _emitted(listener) == [TransportDisconnectedEvent(slot=0, pid=BOLT_PID)]
+    assert _emitted(listener) == [TransportDisconnectedEvent(slot=0, pid=BOLT_PID, connection_type=CONNECTION_RECEIVER)]
 
 
 def test_reconnect_emits_connected_again():
