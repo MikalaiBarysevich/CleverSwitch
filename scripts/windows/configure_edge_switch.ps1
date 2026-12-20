@@ -92,10 +92,12 @@ function Write-Gesture([string]$Key, [string]$Title, [string[]]$Lines) {
         return
     }
 
-    # Replace top-level sections only, keeping commented examples and nested keys.
+    # Replace top-level sections only, keeping comments and unrelated config. A section runs until the next
+    # column-zero non-comment, non-blank line (or EOF), so comments inside it do not end the skip.
     $result = New-Object System.Collections.Generic.List[string]
     $written = $false
     $skipping = $false
+    $comments = New-Object System.Collections.Generic.List[string]
     foreach ($line in $all) {
         if ($line.StartsWith("${Key}:")) {
             if (-not $written) {
@@ -106,11 +108,21 @@ function Write-Gesture([string]$Key, [string]$Title, [string[]]$Lines) {
             continue
         }
         if ($skipping) {
+            if ($line -match '^\s*#') {
+                $comments.Add($line)
+                continue
+            }
             if ($line -match '^\s' -or $line -eq "") { continue }
             $skipping = $false
             $result.Add("")
+            foreach ($comment in $comments) { $result.Add($comment) }
+            $comments.Clear()
         }
         $result.Add($line)
+    }
+    if ($comments.Count) {
+        $result.Add("")
+        foreach ($comment in $comments) { $result.Add($comment) }
     }
     [System.IO.File]::WriteAllLines($ConfigPath, $result, $Utf8NoBom)
     Write-Host "==> $Key replaced in $ConfigPath"

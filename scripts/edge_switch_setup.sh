@@ -75,21 +75,34 @@ _es_replace_block() {
     tmp_out="$(mktemp "${TMPDIR:-/tmp}/cs-edge.XXXXXX")" || { rm -f "$tmp_block"; return 1; }
     printf '%s\n' "$block" > "$tmp_block" || { rm -f "$tmp_block" "$tmp_out"; return 1; }
 
-    # A block runs from its key to the last indented non-blank line; a column-0 line (key or comment) ends it.
-    # Every real block is dropped and the new one takes the place of the first.
+    # A block runs from its key to the next column-0 non-comment, non-blank line (or EOF). Comments belong to
+    # the block, so keep them but drop the block's stale keys; the new block takes the place of the first.
     if awk -v bf="$tmp_block" -v key="$2:" '
         BEGIN { while ((getline line < bf) > 0) block = block line "\n" }
+        function flush_comments() {
+            if (comments != "") {
+                print ""
+                printf "%s", comments
+                comments = ""
+            }
+        }
         index($0, key) == 1 {
             if (!written) { printf "%s", block; written = 1 }
             skipping = 1
             next
         }
         skipping {
+            if ($0 ~ /^[[:space:]]*#/) { comments = comments $0 "\n"; next }
             if ($0 ~ /^[[:space:]]/ || $0 == "") { next }
             skipping = 0
-            print ""
+            if (comments != "") {
+                flush_comments()
+            } else {
+                print ""
+            }
         }
         { print }
+        END { flush_comments() }
     ' "$EDGE_CONFIG" > "$tmp_out"; then
         mode="$(stat -c '%a' "$EDGE_CONFIG" 2>/dev/null || stat -f '%Lp' "$EDGE_CONFIG" 2>/dev/null || true)"
         mv "$tmp_out" "$EDGE_CONFIG" || { rm -f "$tmp_block" "$tmp_out"; return 1; }

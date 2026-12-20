@@ -104,6 +104,75 @@ def test_replace_only_swipe_after_declining_edge_replacement(wizard):
     assert data["swipe_switch"]["directions"] == {"right": 1}
 
 
+def test_replace_edge_section_with_column_zero_comment(wizard):
+    _, config, run = wizard
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        "edge_switch:\n"
+        "  enabled: true\n"
+        "  modifier: alt\n"
+        "# keep edge comment\n"
+        "  edges:\n"
+        "    left: 3\n"
+        "    right: 2\n"
+        "\n"
+        "hooks:\n"
+        "  h:\n"
+        "    path: /bin/true\n"
+        "    type: CONNECT\n",
+        encoding="utf-8",
+    )
+    run("y\n1\n2\n\n\n\ny\nn\n")
+    text = config.read_text(encoding="utf-8")
+    assert "# keep edge comment" in text
+    assert "left: 3" not in text and "right: 2" not in text
+    assert text.splitlines().count("edge_switch:") == 1
+    data = yaml.safe_load(text)
+    edge = _parse_edge_switch(data)
+    assert edge.enabled and edge.modifiers == Modifier.CTRL
+    assert edge.edges == {Edge.LEFT: 1}
+    assert data["hooks"] == {"h": {"path": "/bin/true", "type": "CONNECT"}}
+
+
+def test_replace_swipe_section_with_column_zero_comment(wizard):
+    _, config, run = wizard
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        "edge_switch:\n"
+        "  edges:\n"
+        "    left: 3\n"
+        "# keep edge comment\n"
+        "swipe_switch:\n"
+        "  enabled: true\n"
+        "  modifier: alt\n"
+        "# keep swipe comment\n"
+        "  distance_counts: 500\n"
+        "  directions:\n"
+        "    right: 3\n"
+        "    left: 2\n"
+        "\n"
+        "hooks:\n"
+        "  h:\n"
+        "    path: /bin/true\n"
+        "    type: CONNECT\n",
+        encoding="utf-8",
+    )
+    run("n\ny\n2\n\n\n1\n\n\ny\n")
+    text = config.read_text(encoding="utf-8")
+    assert "# keep edge comment" in text and "# keep swipe comment" in text
+    assert "distance_counts: 500" not in text
+    assert "right: 3" not in text and "left: 2" not in text
+    assert text.splitlines().count("swipe_switch:") == 1
+    data = yaml.safe_load(text)
+    edge = _parse_edge_switch(data)
+    swipe = _parse_swipe_switch(data, edge)
+    assert edge.edges == {Edge.LEFT: 2}
+    assert swipe.enabled and swipe.modifiers == Modifier.ALT
+    assert swipe.distance_counts == 200
+    assert swipe.directions == {SwipeDirection.RIGHT: 0}
+    assert data["hooks"] == {"h": {"path": "/bin/true", "type": "CONNECT"}}
+
+
 @pytest.mark.parametrize("wizard", ["linux"], indirect=True)
 def test_swipe_available_where_edge_is_unsupported(wizard):
     _, config, run = wizard

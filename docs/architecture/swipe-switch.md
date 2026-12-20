@@ -13,8 +13,10 @@ and libevdev but has no desktop, compositor, init-system, or udev-daemon require
 
 The installers run swipe setup independently after the edge prompt. The existing bundled helpers
 (`scripts/edge_switch_setup.sh` and `scripts/windows/configure_edge_switch.ps1`) share the modifier,
-host and section-replacement logic. Ctrl and 200 counts are wizard suggestions only. With no mapped
-directions the installer leaves the config untouched.
+host and section-replacement logic. Replacing a section drops its nested keys up to the next top-level
+key, including keys after comments inside the section, while preserving comments and unrelated config.
+Ctrl and 200 counts are wizard suggestions only. With no mapped directions the installer leaves the
+config untouched.
 
 ```yaml
 swipe_switch:
