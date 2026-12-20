@@ -133,7 +133,7 @@ def test_close_sets_stop_even_without_transport():
 
     gw.close()
 
-    assert gw._stop.is_set()
+    assert gw._stop_event.is_set()
 
 
 # ── HidChannel.run teardown ─────────────────────────────────────────────────
@@ -142,14 +142,14 @@ def test_close_sets_stop_even_without_transport():
 def _stopping_channel() -> HidChannel:
     """A connected channel whose next read() fails the way close() makes it fail.
 
-    Mirrors the shutdown sequence: the thread is blocked in read() when close() sets _stop and
-    closes the transport, so the in-flight read raises with _stop already set.
+    Mirrors the shutdown sequence: the thread is blocked in read() when close() sets _stop_event and
+    closes the transport, so the in-flight read raises with _stop_event already set.
     """
     gw = HidChannel(_device_info(), MagicMock(spec=EventListener), MagicMock())
     gw._transport = MagicMock()
 
     def read_after_close():
-        gw._stop.set()
+        gw._stop_event.set()
         raise TransportError("read on closed transport")
 
     gw._transport.read.side_effect = read_after_close
@@ -165,7 +165,7 @@ def test_run_exits_without_reconnecting_when_stopped(mocker):
     gw.start()
     gw.join(timeout=2.0)
 
-    assert not gw.is_alive(), "run() must exit once _stop is set"
+    assert not gw.is_alive(), "run() must exit once _stop_event is set"
     try_open.assert_not_called()
 
 
@@ -255,7 +255,7 @@ def test_close_after_the_reader_exited_does_not_close_again(make_fake_transport)
     transport = make_fake_transport()
     gw = HidChannel(_device_info(), MagicMock(spec=EventListener), MagicMock())
     gw._transport = transport
-    gw._stop.set()
+    gw._stop_event.set()
     gw.start()
     gw.join(timeout=2.0)
 
@@ -301,6 +301,18 @@ def test_close_still_closes_transport_when_thread_never_started(make_fake_transp
 # ── Thread-death guards ─────────────────────────────────────────────────────
 
 
+def test_instance_state_does_not_shadow_thread_internal_stop_method():
+    """Python 3.11/12 Thread._stop() is called by join()/is_alive() after the worker exits.
+
+    An instance attribute named _stop shadows that method, so join()/is_alive() would try to
+    call the Event and raise TypeError. Python 3.13+ removed Thread._stop, hiding the bug.
+    """
+    gw = HidChannel(_device_info(), MagicMock(spec=EventListener), MagicMock())
+
+    assert "_stop" not in vars(gw)
+    assert not any(callable(getattr(threading.Thread, name, None)) for name in vars(gw))
+
+
 def test_run_continues_after_none_read():
     """read() now polls, so None is the idle path — it must not reach hid_event.hex()."""
     event_listener = MagicMock(spec=EventListener)
@@ -312,7 +324,7 @@ def test_run_continues_after_none_read():
         yield None
         yield None
         yield event
-        gw._stop.set()
+        gw._stop_event.set()
         yield None
 
     gen = reads()
@@ -372,7 +384,7 @@ def test_writes_dropped_while_reconnect_is_pending(fake_transport):
 
 def _stop_after_reopen(gw, transport, mocker, error=None):
     def reopen():
-        gw._stop.set()
+        gw._stop_event.set()
         if error is not None:
             raise error
 
