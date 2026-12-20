@@ -32,7 +32,8 @@ class DeviceLink(Subscriber):
     LinkChannelChangedEvent and never affects presence.
 
     Writes go over GATT while it is subscribed (responses then come back on the GATT notify
-    channel), otherwise to the HID collection the WriteRouter selects.
+    channel), otherwise to the HID collection the WriteRouter selects. `has_write_channel` is
+    broader than presence: it stays true while any HID collection is open or GATT is subscribed.
     """
 
     def __init__(
@@ -118,6 +119,15 @@ class DeviceLink(Subscriber):
     def present(self) -> bool:
         with self._lock:
             return self._present
+
+    @property
+    def has_write_channel(self) -> bool:
+        with self._lock:
+            hid_channels = self._hid_channels
+            gatt = self._gatt
+        if any(hid_channel.connected for hid_channel in hid_channels):
+            return True
+        return gatt is not None and gatt.subscribed.is_set()
 
     def on_gatt_state(self, up: bool) -> None:
         self._listener.emit(LinkChannelChangedEvent(slot=0, pid=self._pid, channel=CHANNEL_GATT, up=up))

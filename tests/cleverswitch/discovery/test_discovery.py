@@ -65,11 +65,11 @@ def _make_device(*, wpid=0x407B, pid=BOLT_PID, slot=1, role=ROLE_KEYBOARD, featu
     )
 
 
-def _active_link(topics, pid=BOLT_PID, gatt=None):
+def _active_link(topics, pid=BOLT_PID, gatt=None, connected=True):
     listener = MagicMock(spec=EventListener)
     link = DeviceLink(pid, CONNECTION_RECEIVER, topics, listener, WriteRouter())
     channel = MagicMock(spec=HidChannel)
-    channel.connected = True
+    channel.connected = connected
     link.attach(lambda _info: channel, gatt)
     info = HidDeviceInfo(
         path=b"/dev/hidraw0",
@@ -227,6 +227,25 @@ def test_discover_finishes_teardown_when_a_step_fails(mocker, caplog):
     assert "stop hotplug" in caplog.text
 
 
+def test_discover_sets_shutdown_before_cleanup_when_an_exception_starts_teardown(mocker):
+    _, backend, undivert, _ = _patch_wiring(mocker)
+    ctx = _make_app_context()
+    assert not ctx.shutdown.is_set()
+    edge = mocker.patch("cleverswitch.discovery.discovery.start_edge_switch").return_value
+    saw_shutdown = []
+    edge.stop.side_effect = lambda: saw_shutdown.append(ctx.shutdown.is_set())
+    ctx.topics.hotplug = MagicMock(spec=Topic)
+    ctx.topics.hotplug.publish.side_effect = RuntimeError("resync failed")
+
+    with pytest.raises(RuntimeError, match="resync failed"):
+        discover(ctx)
+
+    assert ctx.shutdown.is_set()
+    assert saw_shutdown == [True], "shutdown guard must be active before any cleanup step runs"
+    backend.return_value.stop.assert_called_once()
+    undivert.assert_called_once()
+
+
 def test_discover_tolerates_edge_switch_not_started(mocker):
     _, create_backend, undivert, _ = _patch_wiring(mocker)
     mocker.patch("cleverswitch.discovery.discovery.start_edge_switch", return_value=None)
@@ -293,7 +312,7 @@ def test_undivert_all_publishes_set_report_flag_event_with_enable_false():
     divert_topic = MagicMock(spec=Topic)
     topics = _make_topics(flags=divert_topic)
     manager = MagicMock(spec=LinkManager)
-    manager.link_for.return_value = SimpleNamespace(present=True)
+    manager.link_for.return_value = SimpleNamespace(has_write_channel=True)
 
     def publish(event):
         assert isinstance(event, SetReportFlagEvent)
@@ -415,7 +434,8 @@ def test_undivert_all_wait_is_bounded_and_logs_outstanding_attempts(caplog):
             elapsed = time.monotonic() - begin
         assert started.wait(1.0)
         assert 0.09 <= elapsed < 2.0
-        assert f"3 of {len(HOST_SWITCH_CIDS)} not attempted" in caplog.text
+        assert f"3 of {len(HOST_SWITCH_CIDS)} incomplete" in caplog.text
+        assert "not attempted" not in caplog.text
     finally:
         release.set()
 
@@ -437,19 +457,80 @@ def test_undivert_all_skips_missing_link_without_waiting(caplog):
     assert "Skipping un-divert" in caplog.text
 
 
-def test_undivert_all_skips_disconnected_link_without_waiting():
+def test_undivert_all_skips_link_without_usable_write_channel_without_waiting():
     registry = LogiDeviceRegistry()
     device = _make_device()
     registry.register(device.wpid, device)
     topics = _make_topics()
     manager = MagicMock(spec=LinkManager)
-    manager.link_for.return_value = SimpleNamespace(present=False)
+    manager.link_for.return_value = SimpleNamespace(has_write_channel=False)
 
     begin = time.monotonic()
     _undivert_all(registry, topics, manager, timeout=5.0)
 
     assert time.monotonic() - begin < 0.5
     topics.flags.publish.assert_not_called()
+
+
+def test_undivert_all_cleans_up_a_partially_disconnected_link_with_an_open_collection():
+    registry = LogiDeviceRegistry()
+    device = _make_device()
+    registry.register(device.wpid, device)
+    topics, _, _ = _pipeline(registry)
+    listener = MagicMock(spec=EventListener)
+    link = DeviceLink(
+        BOLT_PID,
+        CONNECTION_RECEIVER,
+        topics,
+        listener,
+        WriteRouter(),
+        frozenset({(0xFF00, 1), (0xFF00, 2)}),
+    )
+    short = MagicMock(spec=HidChannel)
+    short.connected = True
+    long = MagicMock(spec=HidChannel)
+    long.connected = False
+    channels = iter([short, long])
+    link.attach(lambda _info: next(channels))
+    short_info = HidDeviceInfo(
+        path=b"/dev/hidraw0",
+        vid=0x046D,
+        pid=BOLT_PID,
+        usage_page=0xFF00,
+        usage=1,
+        connection_type=CONNECTION_RECEIVER,
+    )
+    long_info = HidDeviceInfo(
+        path=b"/dev/hidraw1",
+        vid=0x046D,
+        pid=BOLT_PID,
+        usage_page=0xFF00,
+        usage=2,
+        connection_type=CONNECTION_RECEIVER,
+    )
+    link.update([short_info, long_info])
+    link.on_hid_state_changed()
+    assert not link.present
+
+    _undivert_all(registry, topics, _manager_for({device.pid: link}), timeout=5.0)
+
+    assert short.submit.call_count == len(HOST_SWITCH_CIDS)
+    long.submit.assert_not_called()
+
+
+def test_undivert_all_cleans_up_a_link_with_only_a_subscribed_gatt_channel():
+    registry = LogiDeviceRegistry()
+    device = _make_device(wpid=0x408A, pid=BT_PID, slot=0xFF)
+    registry.register(device.wpid, device)
+    topics, _, _ = _pipeline(registry)
+    gatt = MagicMock(spec=GattChannel)
+    gatt.subscribed = threading.Event()
+    gatt.subscribed.set()
+    link, _ = _active_link(topics, pid=BT_PID, gatt=gatt, connected=False)
+
+    _undivert_all(registry, topics, _manager_for({device.pid: link}), timeout=5.0)
+
+    assert gatt.write.call_count == len(HOST_SWITCH_CIDS)
 
 
 def test_undivert_all_skips_device_without_reprog_feature():

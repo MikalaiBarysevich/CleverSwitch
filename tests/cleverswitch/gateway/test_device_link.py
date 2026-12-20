@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from unittest.mock import MagicMock
 
 import pytest
@@ -313,6 +314,31 @@ def test_present_tracks_transport_presence():
     hid_channel.connected = False
     link.on_hid_state_changed()
     assert not link.present
+
+
+def test_has_write_channel_when_any_collection_is_open_even_if_link_is_not_present():
+    short, long = _hid_channel(), _hid_channel()
+    link, _, _, _ = _make_link([short, long])
+    short.connected = True
+    link.on_hid_state_changed()
+
+    assert not link.present
+    assert link.has_write_channel
+
+    short.connected = False
+    link.on_hid_state_changed()
+    assert not link.has_write_channel
+
+
+def test_has_write_channel_when_gatt_is_subscribed_without_hid():
+    gatt = MagicMock(spec=GattChannel)
+    gatt.subscribed = threading.Event()
+    link, _, _, _ = _make_link([_hid_channel()], gatt=gatt, pid=BT_PID, connection_type=CONNECTION_BLUETOOTH)
+
+    assert not link.has_write_channel
+
+    gatt.subscribed.set()
+    assert link.has_write_channel
 
 
 # ── GATT follows presence ────────────────────────────────────────────────────

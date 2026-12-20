@@ -60,6 +60,9 @@ def discover(app_context: AppContext) -> None:
             BackendReviveSubscriber(swipe_backend, topics)
         app_context.shutdown.wait()
     finally:
+        # Teardown can also start because startup failed rather than because the shutdown event
+        # was set. Mark shutdown before cleanup so stopping guards block re-divert/re-arm traffic.
+        app_context.shutdown.set()
         # Stop both gesture readers before the keys are un-diverted. Each step is isolated so
         # one failure cannot leave keys diverted or links open.
         if edge_backend is not None:
@@ -97,8 +100,10 @@ def _undivert_all(
         if not _needs_undivert(device):
             continue
         link = manager.link_for(device.pid)
-        if link is None or not link.present:
-            log.debug(f"Skipping un-divert for wpid=0x{device.wpid:04X}: no active link for pid=0x{device.pid:04X}")
+        if link is None or not link.has_write_channel:
+            log.debug(
+                f"Skipping un-divert for wpid=0x{device.wpid:04X}: no usable write channel for pid=0x{device.pid:04X}"
+            )
             continue
         targets.append(device)
     if not targets:
@@ -133,4 +138,4 @@ def _undivert_all(
     if not attempted.wait(timeout):
         with lock:
             outstanding = remaining
-        log.warning(f"Timed out waiting for un-divert writes: {outstanding} of {total} not attempted")
+        log.warning(f"Timed out waiting for un-divert writes: {outstanding} of {total} incomplete")
