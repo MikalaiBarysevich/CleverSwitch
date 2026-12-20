@@ -63,7 +63,19 @@ def test_receiver_connect_is_ignored():
     topics.hid_event.publish.assert_not_called()
 
 
+def test_bluetooth_disconnect_publishes_direct_disconnect():
+    topics = _make_topics()
+    DirectDeviceConnectionSubscriber(topics).notify(
+        TransportDisconnectedEvent(slot=0, pid=BT_PID, connection_type=CONNECTION_BLUETOOTH)
+    )
+    topics.hid_event.publish.assert_called_once_with(
+        DeviceConnectedEvent(slot=0xFF, pid=BT_PID, wpid=BT_PID, link_established=False, device_type=None)
+    )
+
+
 def test_other_events_are_ignored():
     topics = _make_topics()
-    DirectDeviceConnectionSubscriber(topics).notify(TransportDisconnectedEvent(slot=0, pid=BT_PID))
+    subscriber = DirectDeviceConnectionSubscriber(topics)
+    subscriber.notify("not an event")
+    subscriber.notify(TransportDisconnectedEvent(slot=0, pid=BOLT_PID, connection_type=CONNECTION_RECEIVER))
     topics.hid_event.publish.assert_not_called()

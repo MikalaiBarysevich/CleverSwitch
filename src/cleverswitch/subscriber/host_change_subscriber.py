@@ -30,10 +30,19 @@ class HostChangeSubscriber(Subscriber):
         if not isinstance(event, HostChangeEvent) or self._stopping():
             return
 
+        seen_addresses: set[tuple[int, int]] = set()
         for device in self._device_registry.all_entries():
             change_host_idx = device.available_features.get(FEATURE_CHANGE_HOST)
             if change_host_idx is None:
                 continue
+            address = (device.pid, device.slot)
+            if address in seen_addresses:
+                log.debug(
+                    f"Skipping duplicate host change for wpid=0x{device.wpid:04X} at pid=0x{device.pid:04X} "
+                    f"slot={device.slot}"
+                )
+                continue
+            seen_addresses.add(address)
 
             request_id = (change_host_idx << 8) | (CHANGE_HOST_FN_SET & 0xF0) | SW_ID_HOST_CHANGE
             params = pack_params((event.target_host,))

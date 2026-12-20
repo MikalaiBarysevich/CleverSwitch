@@ -74,6 +74,19 @@ def test_host_change_ignores_non_host_change_event():
     topics.write.publish.assert_not_called()
 
 
+def test_host_change_writes_once_per_pid_slot_address():
+    registry = LogiDeviceRegistry()
+    topics = _make_topics()
+    sub = HostChangeSubscriber(registry, topics)
+
+    registry.register(WPID_KB, _make_device(WPID_KB, slot=1, role=ROLE_KEYBOARD))
+    registry.register(WPID_MOUSE, _make_device(WPID_MOUSE, slot=1, role=ROLE_MOUSE))
+
+    sub.notify(HostChangeEvent(slot=1, pid=PID, target_host=0))
+
+    topics.write.publish.assert_called_once()
+
+
 def test_nothing_is_sent_after_shutdown_began():
     """Discovery un-divert keys right after the edge backend stops; a queued event must not re-send a switch."""
     topics = _make_topics()

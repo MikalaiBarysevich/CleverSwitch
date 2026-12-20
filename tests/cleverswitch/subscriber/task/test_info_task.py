@@ -435,6 +435,28 @@ def test_disconnect_of_another_device_does_not_abort():
     assert not task._aborted.is_set()
 
 
+def test_old_slot_disconnect_for_same_wpid_does_not_abort_moved_device_task():
+    device = _make_device()
+    device.slot = 2
+    topics = _make_topics()
+    task = _ConcreteTask(device, topics)
+
+    task.notify(DeviceConnectedEvent(slot=SLOT, pid=PID, wpid=device.wpid, link_established=False))
+
+    assert not task._aborted.is_set()
+
+
+def test_current_slot_disconnect_for_same_wpid_aborts_task():
+    device = _make_device()
+    device.slot = 2
+    topics = _make_topics()
+    task = _ConcreteTask(device, topics)
+
+    task.notify(DeviceConnectedEvent(slot=2, pid=PID, wpid=device.wpid, link_established=False))
+
+    assert task._aborted.is_set()
+
+
 def test_aborted_task_sends_no_more_requests():
     device = _make_device()
     topics = _make_topics()

@@ -518,3 +518,122 @@ def test_disconnect_does_not_change_slot():
     sub.notify(DeviceConnectedEvent(slot=4, pid=PID, link_established=False, wpid=WPID, device_type=1))
 
     assert device.slot == 1
+
+
+# ── Cached offline notifications and single address owner ────────────────────
+
+
+def test_cached_offline_notification_does_not_register_device():
+    registry = LogiDeviceRegistry()
+    topics = _make_topics()
+    cache = _make_cache()
+    cached = _make_device(pending_steps=set())
+    cached.slot = 2
+    cache.find_by_wpid.return_value = cached
+
+    sub = DeviceConnectionSubscriber(registry, topics, cache)
+    sub.notify(DeviceConnectedEvent(slot=1, pid=PID, link_established=False, wpid=WPID, device_type=1))
+
+    assert registry.get_by_wpid(WPID) is None
+    topics.flags.publish.assert_not_called()
+    topics.device_info.publish.assert_not_called()
+
+
+def test_cached_offline_notification_does_not_register_stale_address_over_live_owner():
+    registry = LogiDeviceRegistry()
+    topics = _make_topics()
+    cache = _make_cache()
+    live = LogiDevice(wpid=0x4000, pid=PID, slot=1, role=ROLE_MOUSE, available_features={}, connected=True)
+    registry.register(0x4000, live)
+    cached = _make_device(pending_steps=set())
+    cached.slot = 1  # stale cached slot, now owned by live
+    cache.find_by_wpid.return_value = cached
+
+    sub = DeviceConnectionSubscriber(registry, topics, cache)
+    sub.notify(DeviceConnectedEvent(slot=4, pid=PID, link_established=False, wpid=WPID, device_type=1))
+
+    assert registry.get_by_wpid(WPID) is None
+    assert registry.get_by_wpid(0x4000) is live
+    assert [d.wpid for d in registry.all_entries()] == [0x4000]
+
+
+def test_new_connection_evicts_connected_entry_owning_same_address():
+    registry = LogiDeviceRegistry()
+    topics = _make_topics()
+    sub = DeviceConnectionSubscriber(registry, topics, _make_cache())
+    stale = LogiDevice(wpid=0x4000, pid=PID, slot=1, role=ROLE_MOUSE, available_features={}, connected=True)
+    registry.register(0x4000, stale)
+
+    sub.notify(DeviceConnectedEvent(slot=1, pid=PID, link_established=True, wpid=WPID, device_type=1))
+
+    assert registry.get_by_wpid(0x4000) is None
+    assert registry.get_by_wpid(WPID) is not None
+    assert [d.wpid for d in registry.all_entries()] == [WPID]
+
+
+def test_cached_connect_evicts_connected_entry_at_new_address():
+    registry = LogiDeviceRegistry()
+    topics = _make_topics()
+    cache = _make_cache()
+    stale = LogiDevice(wpid=0x4000, pid=PID, slot=3, role=ROLE_MOUSE, available_features={}, connected=True)
+    registry.register(0x4000, stale)
+    cached = _make_device(pending_steps=set())
+    cached.pid = 0xC52B
+    cached.slot = 1
+    cached.connected = False
+    cache.find_by_wpid.return_value = cached
+
+    sub = DeviceConnectionSubscriber(registry, topics, cache)
+    sub.notify(DeviceConnectedEvent(slot=3, pid=PID, link_established=True, wpid=WPID, device_type=1))
+
+    assert registry.get_by_wpid(0x4000) is None
+    assert registry.get_by_wpid(WPID) is cached
+    assert (cached.slot, cached.pid) == (3, PID)
+    topics.flags.publish.assert_called_once()
+
+
+# ── Delayed old-address disconnects ──────────────────────────────────────────
+
+
+def test_stale_slot_disconnect_does_not_clear_moved_device():
+    registry = LogiDeviceRegistry()
+    topics = _make_topics()
+    sub = DeviceConnectionSubscriber(registry, topics, _make_cache())
+    device = _make_device(pending_steps=set())
+    registry.register(WPID, device)
+
+    sub.notify(DeviceConnectedEvent(slot=2, pid=PID, link_established=True, wpid=WPID, device_type=1))
+    sub.notify(DeviceConnectedEvent(slot=1, pid=PID, link_established=False, wpid=WPID, device_type=1))
+
+    assert device.connected is True
+    assert (device.slot, device.pid) == (2, PID)
+    topics.flags.publish.assert_called_once()
+
+
+def test_stale_pid_disconnect_does_not_clear_moved_device():
+    registry = LogiDeviceRegistry()
+    topics = _make_topics()
+    sub = DeviceConnectionSubscriber(registry, topics, _make_cache())
+    device = _make_device(pending_steps=set())
+    device.pid = 0xC52B
+    device.slot = 1
+    registry.register(WPID, device)
+
+    sub.notify(DeviceConnectedEvent(slot=1, pid=0xC52B, link_established=True, wpid=WPID, device_type=1))
+    sub.notify(DeviceConnectedEvent(slot=1, pid=PID, link_established=False, wpid=WPID, device_type=1))
+
+    assert device.connected is True
+    assert (device.slot, device.pid) == (1, 0xC52B)
+
+
+def test_matching_current_address_disconnect_still_clears_device():
+    registry = LogiDeviceRegistry()
+    topics = _make_topics()
+    sub = DeviceConnectionSubscriber(registry, topics, _make_cache())
+    device = _make_device(pending_steps=set())
+    registry.register(WPID, device)
+
+    sub.notify(DeviceConnectedEvent(slot=2, pid=PID, link_established=True, wpid=WPID, device_type=1))
+    sub.notify(DeviceConnectedEvent(slot=2, pid=PID, link_established=False, wpid=WPID, device_type=1))
+
+    assert device.connected is False

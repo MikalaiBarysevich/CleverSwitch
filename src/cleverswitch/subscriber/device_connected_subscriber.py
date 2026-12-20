@@ -27,18 +27,31 @@ class DeviceConnectionSubscriber(Subscriber):
 
         logi_device = self._device_registry.get_by_wpid(event.wpid)
 
-        if (
-            logi_device is not None
-            and logi_device.connected == event.link_established
-            and (logi_device.slot, logi_device.pid) == (event.slot, event.pid)
-        ):
+        if logi_device is not None:
+            same_address = (logi_device.slot, logi_device.pid) == (event.slot, event.pid)
+            if not event.link_established and not same_address:
+                # A delayed disconnect for the address the device just moved away from must not
+                # invalidate the connection that now lives at its new slot/pid.
+                log.debug(
+                    f"Ignoring stale-address disconnect for '{logi_device.display_name}' "
+                    f"wpid=0x{event.wpid:04X}: event slot={event.slot} pid=0x{event.pid:04X}, "
+                    f"current slot={logi_device.slot} pid=0x{logi_device.pid:04X}"
+                )
+                return
+            if logi_device.connected == event.link_established and same_address:
+                return
+            self._reconnection(event, logi_device)
+            return
+
+        if not event.link_established:
+            # First seen offline (no registry entry). Most likely a stale pairing entry from
+            # receiver enumeration, including for a cached device whose stored address may be stale.
+            log.debug("Received new connection with link_established=False. Stale pair. Skipping")
             return
 
         cached_device = self._cache.find_by_wpid(event.wpid)
-
-        if logi_device:
-            self._reconnection(event, logi_device)
-        elif cached_device:
+        if cached_device is not None:
+            self._evict_stale(event.pid, event.slot, event.wpid)
             self._device_registry.register(event.wpid, cached_device)
             self._reconnection(event, cached_device)
         else:
@@ -126,7 +139,9 @@ class DeviceConnectionSubscriber(Subscriber):
         )
 
     def _evict_stale(self, pid: int, slot: int, wpid: int) -> None:
+        # A (pid, slot) address has exactly one owner. The previous owner may still carry a stale
+        # connected=True from the cache or a missed disconnect, so connected state cannot protect it.
         for entry in self._device_registry.all_entries():
-            if entry.pid == pid and entry.slot == slot and entry.wpid != wpid and not entry.connected:
+            if entry.pid == pid and entry.slot == slot and entry.wpid != wpid:
                 log.debug(f"Evicting '{entry.display_name}' wpid=0x{entry.wpid:04X}: replaced in slot={slot}")
                 self._device_registry.unregister(entry.wpid)

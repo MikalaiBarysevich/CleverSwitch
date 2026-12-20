@@ -177,6 +177,19 @@ def test_reconnect_emits_connected_again():
     ]
 
 
+def test_bluetooth_disconnect_carries_its_connection_type():
+    hid_channel = _hid_channel()
+    link, _, listener, _ = _make_link([hid_channel], pid=BT_PID, connection_type=CONNECTION_BLUETOOTH)
+    hid_channel.connected = True
+    link.on_hid_state_changed()
+    listener.emit.reset_mock()
+
+    hid_channel.connected = False
+    link.on_hid_state_changed()
+
+    assert _emitted(listener) == [TransportDisconnectedEvent(slot=0, pid=BT_PID, connection_type=CONNECTION_BLUETOOTH)]
+
+
 def test_never_present_link_emits_nothing_on_close():
     link, _, listener, _ = _make_link()
     link.on_hid_state_changed()

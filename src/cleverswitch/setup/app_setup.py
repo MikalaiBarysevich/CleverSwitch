@@ -18,7 +18,6 @@ from ..subscriber.change_host_notification_subscriber import ChangeHostNotificat
 from ..subscriber.channel_rearm_subscriber import ChannelRearmSubscriber
 from ..subscriber.device_connected_subscriber import DeviceConnectionSubscriber
 from ..subscriber.device_info_subscriber import DeviceInfoSubscriber
-from ..subscriber.direct_device_connection_subscriber import DirectDeviceConnectionSubscriber
 from ..subscriber.easy_switch_key_subscriber import EasySwitchKeySubscriber
 from ..subscriber.edge_switch_subscriber import EdgeSwitchSubscriber
 from ..subscriber.event_hook_subscriber import EventHookSubscriber
@@ -28,7 +27,7 @@ from ..subscriber.info_task_orchestrator import InfoTaskOrchestrator
 from ..subscriber.receiver_arming_subscriber import ReceiverArmingSubscriber
 from ..subscriber.set_report_flag_subscriber import SetReportFlagSubscriber
 from ..subscriber.swipe_switch_subscriber import SwipeSwitchSubscriber
-from ..subscriber.transport_disconnection_subscriber import TransportDisconnectionSubscriber
+from ..subscriber.transport_connection_subscriber import TransportConnectionSubscriber
 from ..subscriber.wireless_status_subscriber import WirelessStatusSubscriber
 from ..topic.topic import Topic
 from ..topic.topics import Topics
@@ -119,9 +118,8 @@ def _init_subscribers(
     EasySwitchKeySubscriber(device_registry, topics)
     ChangeHostNotificationSubscriber(device_registry, topics)
     WirelessStatusSubscriber(device_registry, topics)
-    TransportDisconnectionSubscriber(device_registry, topics)
+    TransportConnectionSubscriber(device_registry, topics)
     ReceiverArmingSubscriber(topics)
-    DirectDeviceConnectionSubscriber(topics)
     ChannelRearmSubscriber(device_registry, topics)
     EventHookSubscriber(config.hooks, device_registry, topics, cache, stopping)
     if config.edge_switch.enabled:
