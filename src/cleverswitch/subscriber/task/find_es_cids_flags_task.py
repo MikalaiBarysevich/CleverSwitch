@@ -74,6 +74,10 @@ class FindESCidsFlagsTask(InfoTask):
             )
             return
 
+        if not self._device.connected:
+            log.debug(f"wpid=0x{self._device.wpid:04X}: disconnected, skipping re-arm after ES CIDs scan")
+            return
+
         self._topics.flags.publish(
             SetReportFlagEvent(
                 slot=self._device.slot,

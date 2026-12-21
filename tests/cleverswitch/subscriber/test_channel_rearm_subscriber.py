@@ -10,7 +10,7 @@ import pytest
 from cleverswitch.event.link_channel_changed_event import CHANNEL_GATT, LinkChannelChangedEvent
 from cleverswitch.event.set_report_flag_event import SetReportFlagEvent
 from cleverswitch.event.transport_disconnected_event import TransportDisconnectedEvent
-from cleverswitch.hidpp.constants import FEATURE_REPROG_CONTROLS_V4
+from cleverswitch.hidpp.constants import CONNECTION_RECEIVER, FEATURE_REPROG_CONTROLS_V4
 from cleverswitch.model.logi_device import ROLE_KEYBOARD, ROLE_MOUSE, LogiDevice
 from cleverswitch.registry.logi_device_registry import LogiDeviceRegistry
 from cleverswitch.subscriber.channel_rearm_subscriber import ChannelRearmSubscriber
@@ -114,5 +114,5 @@ def test_skips_devices_on_other_pids():
 
 def test_ignores_other_events():
     subscriber, topics = _setup(_device(KEYBOARD))
-    subscriber.notify(TransportDisconnectedEvent(slot=0, pid=KEYBOARD))
+    subscriber.notify(TransportDisconnectedEvent(slot=0, pid=KEYBOARD, connection_type=CONNECTION_RECEIVER))
     topics.flags.publish.assert_not_called()

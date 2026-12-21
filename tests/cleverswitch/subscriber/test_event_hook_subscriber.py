@@ -427,3 +427,52 @@ def test_device_switch_does_not_need_the_eligibility_check(mock_hooks):
     )
 
     mock_hooks.fire_switch.assert_called_once()
+
+
+# ── Delayed old-address disconnects ──────────────────────────────────────────
+
+
+@patch("cleverswitch.subscriber.event_hook_subscriber.hooks")
+def test_old_address_disconnect_after_move_does_not_fire_disconnect_hook(mock_hooks):
+    registry = LogiDeviceRegistry()
+    device = _make_device(slot=1)
+    registry.register(WPID, device)
+    sub = EventHookSubscriber(_hooks_cfg(), registry, _make_topics(), _empty_cache())
+
+    sub.notify(DeviceConnectedEvent(slot=1, pid=PID, link_established=True, wpid=WPID))
+    device.slot = 2
+    sub.notify(DeviceConnectedEvent(slot=2, pid=PID, link_established=True, wpid=WPID))
+    sub.notify(DeviceConnectedEvent(slot=1, pid=PID, link_established=False, wpid=WPID))
+
+    mock_hooks.fire_connect.assert_called_once_with(_hooks_cfg(), "MX Keys", ROLE_KEYBOARD)
+    mock_hooks.fire_disconnect.assert_not_called()
+
+
+@patch("cleverswitch.subscriber.event_hook_subscriber.hooks")
+def test_cached_device_move_ignores_old_address_disconnect_hook(mock_hooks):
+    cache = MagicMock()
+    cached = _make_device(slot=1)
+    cache.find_by_wpid.return_value = cached
+    sub = EventHookSubscriber(_hooks_cfg(), LogiDeviceRegistry(), _make_topics(), cache)
+
+    sub.notify(DeviceConnectedEvent(slot=2, pid=PID, link_established=True, wpid=WPID))
+    sub.notify(DeviceConnectedEvent(slot=1, pid=PID, link_established=False, wpid=WPID))
+
+    mock_hooks.fire_connect.assert_called_once_with(_hooks_cfg(), "MX Keys", ROLE_KEYBOARD)
+    mock_hooks.fire_disconnect.assert_not_called()
+
+
+@patch("cleverswitch.subscriber.event_hook_subscriber.hooks")
+def test_current_address_disconnect_after_move_still_fires_disconnect_hook(mock_hooks):
+    registry = LogiDeviceRegistry()
+    device = _make_device(slot=1)
+    registry.register(WPID, device)
+    sub = EventHookSubscriber(_hooks_cfg(), registry, _make_topics(), _empty_cache())
+
+    sub.notify(DeviceConnectedEvent(slot=1, pid=PID, link_established=True, wpid=WPID))
+    device.slot = 2
+    sub.notify(DeviceConnectedEvent(slot=2, pid=PID, link_established=True, wpid=WPID))
+    sub.notify(DeviceConnectedEvent(slot=2, pid=PID, link_established=False, wpid=WPID))
+
+    mock_hooks.fire_connect.assert_called_once()
+    mock_hooks.fire_disconnect.assert_called_once_with(_hooks_cfg(), "MX Keys", ROLE_KEYBOARD)

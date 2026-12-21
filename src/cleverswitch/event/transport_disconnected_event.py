@@ -9,4 +9,8 @@ class TransportDisconnectedEvent(Event):
 
     `slot` is unused for transport-level events; callers should set it to 0.
     `pid` identifies the HID product whose transport dropped.
+    `connection_type` mirrors TransportConnectedEvent so Bluetooth disconnects can be handled
+    directly, independently of the device registry.
     """
+
+    connection_type: str  # CONNECTION_RECEIVER or CONNECTION_BLUETOOTH

@@ -12,7 +12,7 @@ from cleverswitch.event.device_connected_event import DeviceConnectedEvent
 from cleverswitch.event.hidpp_error_event import HidppErrorEvent
 from cleverswitch.event.hidpp_response_event import HidppResponseEvent
 from cleverswitch.event.transport_disconnected_event import TransportDisconnectedEvent
-from cleverswitch.hidpp.constants import BOLT_PID
+from cleverswitch.hidpp.constants import BOLT_PID, CONNECTION_RECEIVER
 from cleverswitch.model.logi_device import ROLE_KEYBOARD, LogiDevice
 from cleverswitch.subscriber.task.info_task import InfoTask
 from cleverswitch.topic.topic import Topic
@@ -418,7 +418,7 @@ def test_transport_disconnect_for_device_pid_aborts():
     topics = _make_topics()
     task = _ConcreteTask(device, topics)
 
-    task.notify(TransportDisconnectedEvent(slot=0, pid=PID))
+    task.notify(TransportDisconnectedEvent(slot=0, pid=PID, connection_type=CONNECTION_RECEIVER))
 
     assert task._aborted.is_set()
 
@@ -429,10 +429,32 @@ def test_disconnect_of_another_device_does_not_abort():
     task = _ConcreteTask(device, topics)
 
     task.notify(DeviceConnectedEvent(slot=2, pid=PID, wpid=0x4082, link_established=False))
-    task.notify(TransportDisconnectedEvent(slot=0, pid=PID + 1))
+    task.notify(TransportDisconnectedEvent(slot=0, pid=PID + 1, connection_type=CONNECTION_RECEIVER))
     task.notify(DeviceConnectedEvent(slot=SLOT, pid=PID, wpid=device.wpid, link_established=True))
 
     assert not task._aborted.is_set()
+
+
+def test_old_slot_disconnect_for_same_wpid_does_not_abort_moved_device_task():
+    device = _make_device()
+    device.slot = 2
+    topics = _make_topics()
+    task = _ConcreteTask(device, topics)
+
+    task.notify(DeviceConnectedEvent(slot=SLOT, pid=PID, wpid=device.wpid, link_established=False))
+
+    assert not task._aborted.is_set()
+
+
+def test_current_slot_disconnect_for_same_wpid_aborts_task():
+    device = _make_device()
+    device.slot = 2
+    topics = _make_topics()
+    task = _ConcreteTask(device, topics)
+
+    task.notify(DeviceConnectedEvent(slot=2, pid=PID, wpid=device.wpid, link_established=False))
+
+    assert task._aborted.is_set()
 
 
 def test_aborted_task_sends_no_more_requests():
@@ -481,6 +503,28 @@ def test_run_does_not_mark_disconnected_device_connected(pending):
     assert topics.info_progress.publish.call_args[0][0].success is True
 
 
+def test_disconnected_task_does_not_fire_dependent_steps():
+    device = _make_device(pending={"test_step"})
+    device.connected = False
+    topics = _make_topics()
+    fired = []
+
+    class _TaskWithDependent(_ConcreteTask):
+        def _fire_dependent_steps(self):
+            fired.append(1)
+
+    task = _TaskWithDependent(
+        device,
+        topics,
+        step_name="test_step",
+        do_task_fn=lambda: device.pending_steps.discard("test_step"),
+    )
+    task.run()
+
+    assert fired == []
+    assert topics.info_progress.publish.call_args[0][0].success is True
+
+
 # ── pacing after an error reply ───────────────────────────────────────────────
 
 
@@ -523,7 +567,7 @@ def test_disconnect_cuts_the_retry_delay_short_and_marks_the_task_aborted(mocker
     runner = threading.Thread(target=task.run)
     runner.start()
     time.sleep(0.1)
-    task.notify(TransportDisconnectedEvent(slot=0, pid=PID))
+    task.notify(TransportDisconnectedEvent(slot=0, pid=PID, connection_type=CONNECTION_RECEIVER))
     runner.join(timeout=1)
 
     assert not runner.is_alive()

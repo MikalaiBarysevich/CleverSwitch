@@ -44,17 +44,45 @@ discovery.discover()
             multi-collection device connects and disconnects once:
             ├── TransportConnectedEvent(pid, "receiver") → ReceiverArmingSubscriber enables
             │     HID++ notifications + enumerates paired devices → DeviceConnectedEvent(s)
-            ├── TransportConnectedEvent(pid, "bluetooth") → DirectDeviceConnectionSubscriber
+            ├── TransportConnectedEvent(pid, "bluetooth") → TransportConnectionSubscriber
             │     → DeviceConnectedEvent(slot=0xFF, wpid=pid)
-            └── TransportDisconnectedEvent(pid) → TransportDisconnectionSubscriber fans out one
-                  DeviceConnectedEvent(link_established=False) per registered device on that pid
+            └── TransportDisconnectedEvent(pid, connection_type) → TransportConnectionSubscriber:
+                  ├── bluetooth → DeviceConnectedEvent(slot=0xFF, wpid=pid, link_established=False),
+                  │     independent of the registry
+                  └── receiver → one DeviceConnectedEvent(link_established=False) per registered device
+                        on that pid
+
+## Design note: transport ordering and stale addresses
+
+- **One serialized transport subscriber.** Bluetooth connect and disconnect both go through the single
+  `TransportConnectionSubscriber`. One topic queue preserves their order, so a rapid connect/disconnect cannot
+  let the direct connect execute after the disconnect. `event.connection_type` selects the path explicitly:
+  Bluetooth connect/disconnect is handled directly from the event (no registry lookup), while receiver
+  disconnect fans out to registered devices by pid. A Bluetooth device already in the registry is never also
+  fanned out as a receiver device.
+- **Cached offline notifications do not register stale addresses.** A cached device absent from the registry
+  is only registered on `link_established=True`; an offline pairing notification for it is ignored just like a
+  new offline device. Before a cached device is published in the registry its `slot` and `pid` are updated to
+  the connection event, so concurrent readers never see the stale cached address, and eviction runs once
+  before registration. A successful registration/address update evicts any other device already owning that
+  `(pid, slot)` regardless of its `connected` flag, keeping one owner per address and preventing duplicate
+  writes to a reused slot. The displaced owner is marked disconnected so the orchestrator cannot retry its
+  pending tasks; a stale task for a disconnected or evicted device does not fire dependent steps or publish a
+  re-arm.
+- **Disconnects are address-scoped.** A disconnect for an old `(slot, pid)` after a device moved to a new
+  address does not clear the new connection in `DeviceConnectionSubscriber`, does not fire a DISCONNECT hook in
+  `EventHookSubscriber`, and does not abort an in-flight `InfoTask` for the new address.
 
 DeviceConnectionSubscriber.notify(DeviceConnectedEvent)
+  ├── known device + stale-address disconnect → ignored (device stays connected at its current address)
   ├── idempotence: skips if logi_device.connected == event.link_established and (slot, pid) equal the
   │     event's (absorbs duplicates, e.g. from the disconnect fan-out)
-  ├── new device + cache hit → cached LogiDevice registered, then reconnection path (skips discovery)
-  ├── new device + link_established=True  → LogiDevice registered (a replaced entry in the same (pid, slot)
-  │     that is disconnected is unregistered first), DeviceInfoRequestEvent published
+  ├── new device + cache hit → cached LogiDevice updated to the event address and registered, then
+  │     reconnection path (skips discovery); only for link_established=True (offline cached notifications
+  │     are stale pairings)
+  ├── new device + link_established=True  → LogiDevice registered (any other entry in the same (pid, slot)
+  │     is marked disconnected and unregistered first, even if its connected flag was stale),
+  │     DeviceInfoRequestEvent published
   ├── new device + link_established=False → skipped (stale pairing entry from receiver enumeration)
   └── reconnect → logi_device.connected updated, SetReportFlagEvent re-published if supported_flags known,
         DeviceInfoRequestEvent published only for still-pending_steps

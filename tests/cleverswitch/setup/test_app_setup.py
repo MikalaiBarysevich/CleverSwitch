@@ -141,3 +141,17 @@ def test_shutdown_signal_handler_skips_set_when_already_shutting_down(mocker):
     handler(15, None)
 
     spy.assert_not_called()
+
+
+def test_setup_context_wires_one_transport_connection_subscriber(mocker):
+    mocker.patch("cleverswitch.setup.app_setup.check")
+    mocker.patch("cleverswitch.setup.app_setup.cfg_module.load")
+    mocker.patch("cleverswitch.setup.app_setup.signal.signal")
+    mocker.patch("cleverswitch.setup.app_setup._setup_device_cache")
+    transport = mocker.patch("cleverswitch.setup.app_setup.TransportConnectionSubscriber")
+
+    from cleverswitch.setup.app_setup import setup_context
+
+    ctx = setup_context(_cli_args())
+
+    transport.assert_called_once_with(ctx.device_registry, ctx.topics)

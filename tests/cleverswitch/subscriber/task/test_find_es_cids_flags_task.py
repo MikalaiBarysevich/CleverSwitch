@@ -227,3 +227,25 @@ def test_step_already_complete_skips_dotask():
 
     topics.write.publish.assert_not_called()
     topics.flags.publish.assert_not_called()
+
+
+# ── Disconnected / evicted device ────────────────────────────────────────────
+
+
+def test_disconnected_device_does_not_publish_rearm():
+    device = _make_device(pending={Task.Name.FIND_ES_CIDS_FLAGS})
+    device.connected = False
+    topics = _make_topics()
+    task = FindESCidsFlagsTask(device, topics)
+
+    deliver_on_request(
+        task,
+        topics,
+        [
+            _count_response(1),
+            _cid_info_response(0x00D2, KEY_FLAG_ANALYTICS | KEY_FLAG_DIVERTABLE),
+        ],
+    )
+    task.doTask()
+
+    topics.flags.publish.assert_not_called()

@@ -107,7 +107,13 @@ class DeviceLink(Subscriber):
                     TransportConnectedEvent(slot=0, pid=self._pid, connection_type=self._connection_type)
                 )
             else:
-                self._listener.emit(TransportDisconnectedEvent(slot=0, pid=self._pid))
+                self._listener.emit(
+                    TransportDisconnectedEvent(
+                        slot=0,
+                        pid=self._pid,
+                        connection_type=self._connection_type,
+                    )
+                )
             if self._gatt is not None:
                 if present:
                     self._gatt.activate()
