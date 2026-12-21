@@ -171,11 +171,18 @@ def frameworks(mocker):
     return quartz, cf, io, mach
 
 
+def test_composite_devices_match_once_across_desktop_usages(frameworks):
+    _, cf, _, _ = frameworks
+    source = IOHID()
+    rules = plistlib.loads(cf.CFDataCreate.call_args_list[0].args[1])
+    assert rules == [{"DeviceUsagePairs": [{"DeviceUsagePage": 1, "DeviceUsage": u} for u in (1, 2, 6, 7)]}]
+    source.close()
+
+
 def test_native_callbacks_copy_signed_deltas_reset_on_unplug_and_surface_errors(frameworks):
     quartz, cf, io, mach = frameworks
     source = IOHID()
     rules = [plistlib.loads(call.args[1]) for call in cf.CFDataCreate.call_args_list]
-    assert {"DeviceUsagePage": 1, "DeviceUsage": 2} in rules[0]
     assert {"UsagePage": 7, "Usage": 0xE0} in rules[1]
     io.IOHIDManagerOpen.assert_called_once_with(42, 0)
     receive = io.IOHIDManagerRegisterInputValueCallback.call_args.args[1]

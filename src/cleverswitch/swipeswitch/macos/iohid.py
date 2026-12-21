@@ -88,10 +88,12 @@ class IOHID:
             raise OSError("IOHIDManagerCreate failed")
         self._loop = None
         try:
-            # Generic Desktop pointer, mouse, keyboard and keypad collections, including composite devices.
+            # One matching dictionary per manager: separate rules can deliver a composite
+            # device once for each matching usage, with a separate input queue for each.
+            pairs = [{"DeviceUsagePage": DESKTOP, "DeviceUsage": usage} for usage in (1, 2, 6, 7)]
             self._match(
                 io.IOHIDManagerSetDeviceMatchingMultiple,
-                [{"DeviceUsagePage": DESKTOP, "DeviceUsage": usage} for usage in (1, 2, 6, 7)],
+                [{"DeviceUsagePairs": pairs}],
             )
             self._match(
                 io.IOHIDManagerSetInputValueMatchingMultiple,
@@ -110,7 +112,7 @@ class IOHID:
             self.close()
             raise
 
-    def _match(self, setter, rules: list[dict[str, int]]) -> None:
+    def _match(self, setter, rules: list[dict]) -> None:
         # A property list gives Core Foundation an array of retained CFDictionary/CFNumber pairs.
         raw = plistlib.dumps(rules, fmt=plistlib.FMT_BINARY)
         data = self._cf.CFDataCreate(None, raw, len(raw))
