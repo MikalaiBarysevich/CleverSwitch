@@ -115,6 +115,25 @@ def test_setup_context_wires_swipe_subscriber_only_when_enabled(mocker, enabled)
         swipe.assert_not_called()
 
 
+def test_setup_context_wires_shutdown_guard_into_set_report_flag_subscriber(mocker):
+    mocker.patch("cleverswitch.setup.app_setup.check")
+    mocker.patch("cleverswitch.setup.app_setup.cfg_module.load")
+    mocker.patch("cleverswitch.setup.app_setup.signal.signal")
+    mocker.patch("cleverswitch.setup.app_setup._setup_device_cache")
+    set_report = mocker.patch("cleverswitch.setup.app_setup.SetReportFlagSubscriber")
+
+    from cleverswitch.setup.app_setup import setup_context
+
+    ctx = setup_context(_cli_args())
+
+    args = set_report.call_args.args
+    assert args[0] is ctx.device_registry
+    assert args[1] is ctx.topics
+    assert args[2]() is False
+    ctx.shutdown.set()
+    assert args[2]() is True
+
+
 def test_shutdown_signal_handler_sets_event(mocker):
     mock_signal = mocker.patch("cleverswitch.setup.app_setup.signal.signal")
 

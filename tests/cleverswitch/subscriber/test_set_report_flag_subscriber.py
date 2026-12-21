@@ -159,3 +159,42 @@ def test_non_set_report_flag_event_is_noop():
     sub.notify("not an event")  # must not raise
 
     topics.write.publish.assert_not_called()
+
+
+def test_enable_events_are_ignored_once_shutdown_started():
+    registry = LogiDeviceRegistry()
+    topics = _make_topics()
+    sub = SetReportFlagSubscriber(registry, topics, lambda: True)
+    registry.register(WPID, _make_device(supported_flags={KEY_FLAG_DIVERTABLE}))
+
+    sub.notify(SetReportFlagEvent(slot=1, pid=PID, wpid=WPID))
+
+    topics.write.publish.assert_not_called()
+
+
+def test_disable_events_are_still_processed_once_shutdown_started():
+    registry = LogiDeviceRegistry()
+    topics = _make_topics()
+    sub = SetReportFlagSubscriber(registry, topics, lambda: True)
+    registry.register(WPID, _make_device(supported_flags={KEY_FLAG_DIVERTABLE}))
+    callback = MagicMock()
+
+    sub.notify(SetReportFlagEvent(slot=1, pid=PID, wpid=WPID, enable=False, on_write_attempted=callback))
+
+    assert topics.write.publish.call_count == len(HOST_SWITCH_CIDS)
+    for call in topics.write.publish.call_args_list:
+        assert call[0][0].on_attempted is callback
+
+
+def test_write_attempt_callback_is_forwarded_to_every_write():
+    registry = LogiDeviceRegistry()
+    topics = _make_topics()
+    sub = SetReportFlagSubscriber(registry, topics)
+    registry.register(WPID, _make_device(supported_flags={KEY_FLAG_DIVERTABLE}))
+    callback = MagicMock()
+
+    sub.notify(SetReportFlagEvent(slot=1, pid=PID, wpid=WPID, on_write_attempted=callback))
+
+    assert topics.write.publish.call_count == len(HOST_SWITCH_CIDS)
+    for call in topics.write.publish.call_args_list:
+        assert call[0][0].on_attempted is callback

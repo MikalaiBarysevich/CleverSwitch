@@ -6,7 +6,7 @@ The core of the architecture is a typed pub-sub system with one daemon thread pe
 - `hid_event` — all inbound HID++ events (DeviceConnectedEvent, HidppResponseEvent, HidppNotificationEvent, HidppErrorEvent, TransportDisconnectedEvent, etc.)
 - `write` — outbound HID messages (WriteEvent)
 - `device_info` — triggers device setup (DeviceInfoRequestEvent)
-- `flags` — apply/re-apply key reporting flags (SetReportFlagEvent); `SetReportFlagSubscriber` selects analytics mode (byte 9) or divert mode (byte 6) based on `device.supported_flags`
+- `flags` — apply/re-apply key reporting flags (SetReportFlagEvent); `SetReportFlagSubscriber` selects analytics mode (byte 9) or divert mode (byte 6) based on `device.supported_flags`, ignores `enable=True` once shutdown is set, and forwards `on_write_attempted` callbacks to the resulting writes
 - `info_progress` — task completion feedback (InfoTaskProgressEvent)
 - `hotplug` — OS device notifications (HidNodeAddedEvent, HidNodeRemovedEvent, HotplugResyncEvent); only LinkManager subscribes. Defaults to a fresh `Topic`, so tests that build `Topics` field by field need not pass it
 - `edge` — `EdgeTouchedEvent` from the edge-switch backend; only `EdgeSwitchSubscriber` subscribes. Defaults to a fresh `Topic`, like `hotplug`

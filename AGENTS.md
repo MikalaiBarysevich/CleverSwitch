@@ -71,6 +71,7 @@ Architecture — read only the doc for the subsystem you touch:
 |---|---|
 | Topics, subscribers, threading model | `docs/architecture/pub-sub.md` |
 | Discovery → hotplug → DeviceLink → channels, receiver arming | `docs/architecture/device-lifecycle.md` |
+| Shutdown order, un-divert wait, re-divert guard | `docs/architecture/shutdown.md` |
 | InfoTask, discovery retries, step dependencies, sw_id allocation | `docs/architecture/info-tasks.md` |
 | macOS BLE/GATT hybrid transport | `docs/architecture/macos-ble.md` |
 | Edge switch backends, detector, hooks | `docs/architecture/edge-switch.md` |

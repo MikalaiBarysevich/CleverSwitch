@@ -64,6 +64,10 @@ class LinkManager(Subscriber):
             self._links[pid] = link
             link.start()
 
+    def link_for(self, pid: int) -> DeviceLink | None:
+        with self._lock:
+            return self._links.get(pid)
+
     def close_all(self) -> None:
         with self._lock:
             self._closed = True

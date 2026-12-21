@@ -1,5 +1,6 @@
 import logging
 import struct
+from collections.abc import Callable
 
 from ..event.set_report_flag_event import SetReportFlagEvent
 from ..event.write_event import WriteEvent
@@ -22,13 +23,22 @@ log = logging.getLogger(__name__)
 
 
 class SetReportFlagSubscriber(Subscriber):
-    def __init__(self, device_registry: LogiDeviceRegistry, topics: Topics):
+    def __init__(
+        self,
+        device_registry: LogiDeviceRegistry,
+        topics: Topics,
+        stopping: Callable[[], bool] = lambda: False,
+    ):
         self._device_registry = device_registry
         self._topics = topics
+        self._stopping = stopping
         topics.flags.subscribe(self)
 
     def notify(self, event) -> None:
         if not isinstance(event, SetReportFlagEvent):
+            return
+        if event.enable and self._stopping():
+            log.debug(f"Ignoring flag enable during shutdown for wpid=0x{event.wpid:04X}")
             return
 
         device = self._device_registry.get_by_wpid(event.wpid)
@@ -63,7 +73,14 @@ class SetReportFlagSubscriber(Subscriber):
 
             request_id = (reprog_idx << 8) | 0x30 | SW_ID_DIVERT
             msg = build_msg(event.slot, request_id, params)
-            self._topics.write.publish(WriteEvent(slot=event.slot, pid=event.pid, hid_message=msg))
+            self._topics.write.publish(
+                WriteEvent(
+                    slot=event.slot,
+                    pid=event.pid,
+                    hid_message=msg,
+                    on_attempted=event.on_write_attempted,
+                )
+            )
             action = (
                 "Enabling analytics for"
                 if KEY_FLAG_ANALYTICS in device.supported_flags

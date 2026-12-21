@@ -73,6 +73,14 @@ discovery.discover()
   address does not clear the new connection in `DeviceConnectionSubscriber`, does not fire a DISCONNECT hook in
   `EventHookSubscriber`, and does not abort an in-flight `InfoTask` for the new address.
 
+## Shutdown
+
+`discovery.discover()` waits for the shutdown event, sets the shutdown event before teardown,
+stops both gesture readers, stops the hotplug backend, publishes un-divert requests, waits
+boundedly for every link with a usable write channel (`DeviceLink.has_write_channel`) to attempt
+its writes, and closes all links. `SetReportFlagSubscriber` ignores `enable=True` requests once
+shutdown is set. See [shutdown.md](shutdown.md) for the per-link wait and edge cases.
+
 DeviceConnectionSubscriber.notify(DeviceConnectedEvent)
   ├── known device + stale-address disconnect → ignored (device stays connected at its current address)
   ├── idempotence: skips if logi_device.connected == event.link_established and (slot, pid) equal the

@@ -111,7 +111,7 @@ def _init_subscribers(
     DeviceConnectionSubscriber(device_registry, topics, cache)
     DeviceInfoSubscriber(device_registry, topics)
     InfoTaskOrchestrator(device_registry, topics, cache)
-    SetReportFlagSubscriber(device_registry, topics)
+    SetReportFlagSubscriber(device_registry, topics, stopping)
     ExternalUnsetFlagSubscriber(device_registry, topics)
     AnalyticsRejectionSubscriber(device_registry, topics, cache)
     HostChangeSubscriber(device_registry, topics, stopping)
