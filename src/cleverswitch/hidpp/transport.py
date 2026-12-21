@@ -11,6 +11,7 @@ Each open handle is read by one HidChannel thread (gateway/hid_channel.py).
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import dataclasses
 import logging
@@ -208,7 +209,24 @@ def _hid_err(dev: int | None = None) -> str:
 # ── Platform helpers ──────────────────────────────────────────────────────────
 
 _IS_LINUX = _SYSTEM == SYSTEM_LINUX
+_IS_MACOS = _SYSTEM == SYSTEM_MACOS
 _IS_WINDOWS = _SYSTEM == SYSTEM_WINDOWS
+
+
+def _autorelease_pool():
+    """Short-lived macOS autorelease pool for one hid_open_path/hid_close call.
+
+    Long-lived worker threads have no ambient pool, and hidapi's IOHIDManager backend creates
+    autoreleased objects on open/close; without draining them per call they accumulate for the
+    thread's lifetime. Non-macOS and PyObjC-less installs use a no-op context.
+    """
+    if not _IS_MACOS:
+        return contextlib.nullcontext()
+    try:
+        import objc
+    except ImportError:
+        return contextlib.nullcontext()
+    return objc.autorelease_pool()
 
 
 # hid_enumerate walks and frees a process-global linked list. Concurrent callers (the discovery
@@ -324,15 +342,17 @@ class HIDTransport:
     # ── sync I/O (used by discovery / protocol layer) ─────────────────────────
 
     def _open_locked(self) -> None:
-        self._dev = _lib.hid_open_path(self._path)
-        if not self._dev:
-            self._dev = None
-            raise OSError(_hid_err())
+        with _autorelease_pool():
+            self._dev = _lib.hid_open_path(self._path)
+            if not self._dev:
+                self._dev = None
+                raise OSError(_hid_err())
 
     def _close_locked(self) -> None:
         if self._dev is not None:
-            _lib.hid_close(self._dev)
-            self._dev = None
+            with _autorelease_pool():
+                _lib.hid_close(self._dev)
+                self._dev = None
 
     def try_open(self) -> None:
         with self._lock:
