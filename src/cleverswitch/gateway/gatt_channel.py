@@ -57,7 +57,7 @@ class GattChannel:
         self._active = threading.Event()
         self._client: BleakClient | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
-        # Created on the channel's own loop and reused; a new one per lookup leaks a CBCentralManager.
+        # Created on the channel's own loop and reused instead of creating a CBCentralManager per lookup.
         self._delegate: CentralManagerDelegate | None = None
         # CoreBluetooth identifier of the peripheral that matched our pid, so reconnects skip probing.
         self._peripheral_id: str | None = None
