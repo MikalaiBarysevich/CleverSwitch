@@ -222,7 +222,9 @@ of starting a second reader. Each attempt creates both sinks anew. A shared Raw 
 both gestures on Windows. Test removal with held keys, desktop/session switches and a pinned cursor.
 
 **macOS.** A passive IOHIDManager on its own thread matches keyboard, keypad, mouse and pointer
-collections. Filter values to physical modifiers, buttons and Generic Desktop X/Y, ignoring absolute
+collections. Group those usages in one `DeviceUsagePairs` dictionary. Separate matching dictionaries
+can create multiple device objects and input queues for one composite device, some of which remain
+allocated after disconnection. Filter values to physical modifiers, buttons and Generic Desktop X/Y, ignoring absolute
 axes. After one blocking Core Foundation dispatch, collect up to 32 immediately available dispatches.
 Group each device's consecutive values by timestamp and report ID, then merge report queues by timestamp,
 giving controls priority on ties while preserving per-device order. A control older than the last processed
