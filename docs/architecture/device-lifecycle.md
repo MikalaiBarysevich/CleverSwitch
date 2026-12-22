@@ -118,6 +118,14 @@ InfoTaskOrchestrator.notify(InfoTaskProgressEvent)
         device_info) — two subscriptions mean two drain threads, hence the lock on _attempts.
 ```
 
+## macOS autorelease pools
+
+On macOS, the `HidChannel` reader thread survives reconnects. Temporary Foundation objects
+created by hidapi can accumulate on that thread until it exits. `HIDTransport` wraps each
+`hid_open_path()` and `hid_close()` call in a separate `objc.autorelease_pool()` so those
+objects are released promptly, even if the call fails. Reads and writes stay outside the pools.
+The wrapper does nothing outside macOS or when PyObjC is unavailable.
+
 ## Receiver enable-notifications message
 
 `ReceiverArmingSubscriber` (`subscriber/receiver_arming_subscriber.py`) sends `ENABLE_HIDPP_NOTIFICATIONS_MESSAGE` (SET_REGISTER 0x00 with `r1=0x09`: wireless notifications + software present) before the enumeration message. The receiver's register 0x00 is RAM-only and defaults to 0 at USB power-up, which blocks 0x41 device-connection notifications. Without enabling first, fresh-plugged receivers (notably on macOS) deliver no connection events. It reacts to the `TransportConnectedEvent(connection_type="receiver")` that `DeviceLink` emits whenever the receiver becomes present, so notifications are re-armed automatically after USB re-plug.
