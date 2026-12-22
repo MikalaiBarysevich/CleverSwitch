@@ -35,6 +35,15 @@ pip install pyinstaller
 info "Sanity-checking imports..."
 python -c "import yaml; print('pyyaml ok')" || error "pyyaml not importable — aborting before a broken build."
 
+# GattChannel catches ImportError at runtime. Check its private Bleak API before packaging.
+python - <<'PY' || error "Bleak/CoreBluetooth support unavailable — aborting build."
+from cleverswitch.gateway import gatt_channel
+
+if not gatt_channel._BLE_OK or not callable(gatt_channel.CentralManagerDelegate.wait_until_ready):
+    raise SystemExit("Cannot load the CoreBluetooth backend used by GattChannel")
+print("bleak/CoreBluetooth ok")
+PY
+
 # ── Step 2: PyInstaller ──────────────────────────────────────────────
 # libhidapi is loaded at runtime via ctypes.CDLL, which PyInstaller cannot
 # detect — it must be bundled explicitly or the binary only works on machines

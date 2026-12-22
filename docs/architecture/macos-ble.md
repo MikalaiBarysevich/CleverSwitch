@@ -4,7 +4,9 @@ On macOS, `link_factory._create_gatt` gives a Bluetooth device's `DeviceLink` a 
 
 It exists because **HID++ reporting is bound to the transport channel that armed it**. CleverSwitch and peer apps (OpenLogi; Logi Options+) arm the same three Easy-Switch CIDs via 0x1B04 `setCidReporting`, and the device reports a key press only on the channel whose request landed last. CleverSwitch arms over the Logitech GATT characteristic; OpenLogi arms over HID (IOHIDManager). So with a peer app running the press can arrive on either channel depending on who armed last, and reading only one goes deaf. The link therefore reads **both**: `DeviceLink.start()` starts the `GattChannel` as well as the HID channel.
 
-The channel's asyncio thread is the sole owner of the `BleakClient`; it hands inbound reports to the link's `EventListener`. It reuses one `CentralManagerDelegate` (a new one per lookup leaks a `CBCentralManager`) and remembers the CoreBluetooth identifier of the peripheral that matched, so reconnects skip the PnP probe. The bleak import block and `_BLE_OK` live there.
+The channel's asyncio thread is the sole owner of the `BleakClient`; it hands inbound reports to the link's `EventListener`. It reuses one `CentralManagerDelegate` instead of creating a `CBCentralManager` per lookup, and remembers the CoreBluetooth identifier of the peripheral that matched, so reconnects skip the PnP probe. The bleak import block and `_BLE_OK` live there.
+
+macOS requires Bleak 3.1 or later. Bleak 3.0 fixed [reference cycles between Python and Objective-C delegates](https://github.com/hbldh/bleak/pull/1925). Version 3.1 also releases clients after failed connection attempts, including failed PnP probes. The Homebrew tap uses the pure-Python wheel to avoid building `uv_build` from source.
 
 GATT is required, not optional: a hardware test with GATT disabled and Logi Options+ running received no Easy-Switch press at all — our HID arming was accepted, but a peer re-armed the keys over GATT, so presses only arrived there.
 
