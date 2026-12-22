@@ -257,49 +257,49 @@ def enumerate_hid_devices(
 def _enumerate_locked(vendor_id: int, product_id: int) -> dict[int, list[HidDeviceInfo]]:
     """Caller must hold _ENUM_LOCK — the walk dereferences nodes owned by the returned list."""
     head = _lib.hid_enumerate(vendor_id, product_id)
-    result: dict[int, list[HidDeviceInfo]] = {}
-    seen_paths: set[bytes] = set()
-    node = head
-    while node:
-        hid_device_content = node.contents
-        node = hid_device_content.next
-        pid = hid_device_content.product_id
-        bus_type = hid_device_content.bus_type
-        path = hid_device_content.path
+    try:
+        result: dict[int, list[HidDeviceInfo]] = {}
+        seen_paths: set[bytes] = set()
+        node = head
+        while node:
+            hid_device_content = node.contents
+            node = hid_device_content.next
+            pid = hid_device_content.product_id
+            bus_type = hid_device_content.bus_type
+            path = hid_device_content.path
 
-        if hid_device_content.usage_page not in HIDPP_USAGE_PAGES:
-            continue
+            if hid_device_content.usage_page not in HIDPP_USAGE_PAGES:
+                continue
 
-        # in linux all connected receiver devices are opened as separate hid device.
-        # We want to skip them to make the rest
-        # code multiplatform
-        if (
-            _IS_LINUX
-            and bus_type == 0x01
-            and hid_device_content.serial_number is not None
-            and len(hid_device_content.serial_number) > 0
-        ):
-            continue
+            # Linux also exposes each device paired with a receiver as a separate HID device.
+            if (
+                _IS_LINUX
+                and bus_type == 0x01
+                and hid_device_content.serial_number is not None
+                and len(hid_device_content.serial_number) > 0
+            ):
+                continue
 
-        if path in seen_paths:
-            continue
-        seen_paths.add(path)
+            if path in seen_paths:
+                continue
+            seen_paths.add(path)
 
-        hid_device_info = HidDeviceInfo(
-            hid_device_content.path,
-            hid_device_content.vendor_id,
-            hid_device_content.product_id,
-            hid_device_content.usage_page,
-            hid_device_content.usage,
-            CONNECTION_RECEIVER if bus_type == 0x01 else CONNECTION_BLUETOOTH,
-        )
+            hid_device_info = HidDeviceInfo(
+                hid_device_content.path,
+                hid_device_content.vendor_id,
+                hid_device_content.product_id,
+                hid_device_content.usage_page,
+                hid_device_content.usage,
+                CONNECTION_RECEIVER if bus_type == 0x01 else CONNECTION_BLUETOOTH,
+            )
 
-        pid_collections = result.get(pid, list[HidDeviceInfo]())
-        pid_collections.append(hid_device_info)
-        result[pid] = pid_collections
+            pid_collections = result.get(pid, list[HidDeviceInfo]())
+            pid_collections.append(hid_device_info)
+            result[pid] = pid_collections
 
-    _lib.hid_free_enumeration(head)
-    return dict(result)
+        return result
+    finally:
+        _lib.hid_free_enumeration(head)
 
 
 def _log(msg: str, verbose_extra: bool = False) -> None:

@@ -52,6 +52,10 @@ discovery.discover()
                   └── receiver → one DeviceConnectedEvent(link_established=False) per registered device
                         on that pid
 
+## Native HID enumeration
+
+`enumerate_hid_devices()` holds `_ENUM_LOCK` while HIDAPI builds the list, Python copies the device records, and HIDAPI frees the list. `_enumerate_locked()` keeps the original head and frees it in `finally`, so a failure partway through the walk releases the entire list before the exception reaches the caller.
+
 ## Design note: transport ordering and stale addresses
 
 - **One serialized transport subscriber.** Bluetooth connect and disconnect both go through the single
