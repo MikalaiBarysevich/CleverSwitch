@@ -6,8 +6,8 @@ CleverSwitch is a small headless daemon for Logitech keyboards and mice. It list
 Easy-Switch key press over HID++ and relays the same CHANGE_HOST command to every other supported
 device, so your whole desk lands on the same computer at the same time.
 
-No GUI, no companion app, no firmware changes, nothing sent to the cloud. Runs on Linux, macOS and
-Windows, over receivers and Bluetooth.
+No GUI, no companion app required, no firmware changes, nothing sent to the cloud. Runs on Linux,
+macOS and Windows, over receivers and Bluetooth.
 
 [![CI](https://github.com/MikalaiBarysevich/CleverSwitch/actions/workflows/ci.yml/badge.svg)](https://github.com/MikalaiBarysevich/CleverSwitch/actions/workflows/ci.yml)
 [![Release](https://github.com/MikalaiBarysevich/CleverSwitch/actions/workflows/release.yml/badge.svg)](https://github.com/MikalaiBarysevich/CleverSwitch/releases)
@@ -59,17 +59,21 @@ Configuration is optional — without a file, defaults are used. Copy
 when you want hooks, pointer gestures or custom logging. Full reference:
 [configuration](docs/configuration.md).
 
-## Shared clipboard
+## Companion projects
 
-CleverSwitch switches your keyboard and mouse, not your clipboard, by design. Sharing a clipboard
-means running an encrypted network service on every host, with device pairing and per-OS clipboard
-access, including the Wayland restrictions — a different product, and one that open-source tools
-already do better than a HID daemon could.
+These independent, open-source projects complement CleverSwitch and can make your multi-computer
+setup even more convenient.
 
-For a clipboard that follows you between hosts, use a dedicated tool such as
-[UniClipboard](https://github.com/UniClipboard/UniClipboard) (AGPL-3.0; peer-to-peer, end-to-end
-encrypted; Linux, macOS and Windows). It is an independent project, separate from CleverSwitch,
-which does not integrate with it, configure it, or support it.
+- **[UniClipboard](https://github.com/UniClipboard/UniClipboard) — Shared clipboard.** Copy on one
+  computer and paste on another. Peer-to-peer, end-to-end encrypted clipboard sharing across Linux,
+  macOS and Windows.
+- **[cleverswitch-relay](https://github.com/adventcavalier/cleverswitch-relay) — Console and USB-only
+  host support.** Turn a Raspberry Pi Zero 2 W into a USB receiver running CleverSwitch. Switch your
+  keyboard and mouse together to a PS4, PS5, TV or locked-down PC without installing anything on the
+  target device.
+
+Both projects are independently maintained. For setup instructions, issues and support, please
+visit their respective repositories.
 
 ## How it works
 
