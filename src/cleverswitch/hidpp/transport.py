@@ -3,7 +3,7 @@
 Platform-specific library loading:
   Linux   → libhidapi-hidraw.so.0  (hidraw backend, non-exclusive — no kernel driver detach)
   macOS   → libhidapi.dylib        (IOHIDManager)
-  Windows → hidapi.dll             (SetupAPI — located next to the cython-hidapi hid.pyd)
+  Windows → hidapi.dll             (SetupAPI — bundled or in the Python Scripts directory)
 
 All blocking I/O uses hid_read_timeout so callers control the exact wait time.
 Each open handle is read by one HidChannel thread (gateway/hid_channel.py).
@@ -48,26 +48,29 @@ _LIB_NAMES: list[str] = [
     "/usr/local/lib/libhidapi.dylib",  # macOS Intel (Homebrew)
     "libhidapi.dylib",
     "hidapi.dll",  # Windows: standalone install
-    "libhidapi-0.dll",  # Windows: bundled with cython-hidapi (pip install hidapi)
+    "libhidapi-0.dll",
 ]
 
 # ── Load the library ──────────────────────────────────────────────────────────
 
-# Python 3.8+ on Windows no longer searches PATH / CWD for DLLs by default.
-# Add the Scripts directory (where cleverswitch.exe lives) to the DLL search path.
-if _SYSTEM == SYSTEM_WINDOWS:
-    _scripts_dir = os.path.join(sys.prefix, "Scripts")
-    if os.path.isdir(_scripts_dir):
-        os.add_dll_directory(_scripts_dir)
-    # PyInstaller bundles files into a temp _MEIPASS directory
-    _meipass = getattr(sys, "_MEIPASS", None)
-    if _meipass and os.path.isdir(_meipass):
-        os.add_dll_directory(_meipass)
-
-# The macOS and Linux release binaries bundle libhidapi into _MEIPASS (see scripts/*/build.sh).
-# ctypes.CDLL does not search there, so try the bundled copy before any system install.
-_BUNDLED_LIB = {SYSTEM_MACOS: "libhidapi.dylib", SYSTEM_LINUX: "libhidapi-hidraw.so.0"}.get(_SYSTEM)
+# Python 3.8+ excludes arbitrary PATH directories from the default DLL search.
 _meipass = getattr(sys, "_MEIPASS", None)
+_WINDOWS_DLL = os.path.join(sys.prefix, "Scripts", "hidapi.dll")
+_WINDOWS_HINT = (
+    "Reinstall CleverSwitch from the latest Windows release to restore the bundled HIDAPI DLL"
+    if _meipass
+    else f"Install HIDAPI 0.16.0 or newer for Windows at {_WINDOWS_DLL}"
+)
+if _SYSTEM == SYSTEM_WINDOWS and not _meipass:
+    _LIB_NAMES[:0] = [_WINDOWS_DLL, os.path.join(sys.prefix, "Scripts", "libhidapi-0.dll")]
+
+# Release binaries bundle libhidapi into _MEIPASS.
+# ctypes.CDLL does not search there, so try the bundled copy before any system install.
+_BUNDLED_LIB = {
+    SYSTEM_MACOS: "libhidapi.dylib",
+    SYSTEM_LINUX: "libhidapi-hidraw.so.0",
+    SYSTEM_WINDOWS: "hidapi.dll",
+}.get(_SYSTEM)
 if _BUNDLED_LIB and _meipass:
     _LIB_NAMES.insert(0, os.path.join(_meipass, _BUNDLED_LIB))
 
@@ -84,7 +87,7 @@ if _lib is None:
     _hint = {
         SYSTEM_LINUX: "sudo apt install libhidapi-hidraw0",
         SYSTEM_MACOS: "brew install hidapi",
-        SYSTEM_WINDOWS: "pip install hidapi",
+        SYSTEM_WINDOWS: _WINDOWS_HINT,
     }.get(_SYSTEM, "install hidapi for your platform")
     raise ImportError(f"Cannot load hidapi library — {_hint}")
 
@@ -163,6 +166,26 @@ _lib.hid_read_timeout.argtypes = [
     ctypes.c_int,
 ]
 
+
+def _bind_interrupts(lib) -> bool:
+    try:
+        interrupt = lib.hid_read_interrupt
+        interrupted = lib.hid_is_read_interrupted
+        clear = lib.hid_read_clear_interrupt
+    except AttributeError:
+        return False
+    for fn in (interrupt, interrupted, clear):
+        fn.argtypes = [ctypes.c_void_p]
+    interrupt.restype = clear.restype = None
+    interrupted.restype = ctypes.c_int
+    return True
+
+
+_HAS_INTERRUPTS = _bind_interrupts(_lib)
+if hasattr(_lib, "hid_read_error"):
+    _lib.hid_read_error.argtypes = [ctypes.c_void_p]
+    _lib.hid_read_error.restype = ctypes.c_wchar_p
+
 _lib.hid_write.restype = ctypes.c_int
 _lib.hid_write.argtypes = [
     ctypes.c_void_p,
@@ -193,8 +216,7 @@ if _hid_version_str is not None:
 
 
 def hidapi_version() -> str:
-    """Version of the loaded hidapi. Reported in --version and the log header — issue #108 hinged
-    on which build shipped, and the bundled DLL is not pinned."""
+    """Version of the loaded hidapi, reported in --version and the log header."""
     if _hid_version_str is None:
         return "unknown"
     raw = _hid_version_str()
@@ -211,6 +233,26 @@ def _hid_err(dev: int | None = None) -> str:
 _IS_LINUX = _SYSTEM == SYSTEM_LINUX
 _IS_MACOS = _SYSTEM == SYSTEM_MACOS
 _IS_WINDOWS = _SYSTEM == SYSTEM_WINDOWS
+
+
+def _bind_windows_api(lib, version: str, has_interrupts: bool) -> None:
+    # Older Windows backends can free pending read buffers before cancellation completes.
+    parts = version.split(".")
+    if len(parts) < 3 or not all(p.isdecimal() for p in parts[:3]) or tuple(map(int, parts[:3])) < (0, 16, 0):
+        raise ImportError(f"{_WINDOWS_HINT} (loaded HIDAPI {version})")
+    if not has_interrupts:
+        raise ImportError(f"{_WINDOWS_HINT} (incomplete read interrupt API)")
+    try:
+        setter = lib.hid_winapi_set_write_timeout
+    except AttributeError as exc:
+        raise ImportError(f"{_WINDOWS_HINT} (missing hid_winapi_set_write_timeout)") from exc
+    setter.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    setter.restype = None
+
+
+_WIN_INFINITE = 0xFFFFFFFF
+if _IS_WINDOWS:
+    _bind_windows_api(_lib, hidapi_version(), _HAS_INTERRUPTS)
 
 
 def _autorelease_pool():
@@ -233,9 +275,7 @@ def _autorelease_pool():
 # loop plus every disconnected HID channel's _try_connect) must not overlap.
 _ENUM_LOCK = threading.Lock()
 
-# Bounded read poll. The handle lock is released between polls, so an outbound write never queues
-# behind an idle reader. Worst-case added host-switch latency is one poll; in the common case the
-# read has just returned the ES-key notification and releases the lock immediately.
+# Fallback for libraries without the complete HIDAPI 0.16 interrupt API.
 _READ_POLL_MS = 100
 
 
@@ -330,13 +370,13 @@ class HIDTransport:
         self._kind = kind
         self._path = path
         self._dev: int | None = None
-        # Serializes every hidapi call on this handle. The reader thread, the write topic's drain
-        # thread and (at shutdown) the discovery thread all reach the same hid_device*; without
-        # this, a write can land inside hid_close's free. Plain Lock, never RLock — the _locked
-        # helpers below exist so no public method ever re-enters.
-        self._lock = threading.Lock()
-        with self._lock:
-            self._open_locked()
+        self._state = threading.Condition()
+        self._reading = False
+        self._can_interrupt = False
+        self._wake_pending = False
+        self._pending = 0
+        self._exclusive_lock = threading.Lock()
+        self._open_locked()
         log.debug(f"Opened {kind} path={path}")
 
     # ── sync I/O (used by discovery / protocol layer) ─────────────────────────
@@ -347,6 +387,10 @@ class HIDTransport:
             if not self._dev:
                 self._dev = None
                 raise OSError(_hid_err())
+            if _IS_WINDOWS:
+                # A finite timeout can return while Windows still owns the write
+                # buffer and OVERLAPPED. Keep the handle reserved until completion.
+                _lib.hid_winapi_set_write_timeout(self._dev, _WIN_INFINITE)
 
     def _close_locked(self) -> None:
         if self._dev is not None:
@@ -354,41 +398,93 @@ class HIDTransport:
                 _lib.hid_close(self._dev)
                 self._dev = None
 
+    def interrupt_read(self) -> None:
+        """Wake a channel even if the command arrived just before read entry."""
+        if _HAS_INTERRUPTS:
+            with self._state:
+                if self._can_interrupt:
+                    _lib.hid_read_interrupt(self._dev)
+                else:
+                    self._wake_pending = True
+
+    @contextlib.contextmanager
+    def _exclusive(self):
+        # Register before interrupting: no reader may start until all writers and
+        # lifecycle operations finish. Keep the condition free during native I/O
+        # so a stalled write cannot block the channel's shutdown signal.
+        with self._state:
+            self._pending += 1
+        try:
+            with self._state:
+                if self._can_interrupt:
+                    _lib.hid_read_interrupt(self._dev)
+                self._state.wait_for(lambda: not self._reading)
+            with self._exclusive_lock:
+                yield
+        finally:
+            with self._state:
+                self._pending -= 1
+                self._state.notify_all()
+
     def try_open(self) -> None:
-        with self._lock:
+        with self._exclusive():
             self._open_locked()
 
     def try_reopen(self) -> None:
-        with self._lock:
+        with self._exclusive():
             self._close_locked()
             self._open_locked()
 
-    def read(self, timeout: int = _READ_POLL_MS) -> bytes | None:
+    def read(self, timeout: int | None = None) -> bytes | None:
         """Block for up to *timeout* ms waiting for one HID packet.
 
         timeout=0  → non-blocking (return None immediately if no data)
-        timeout=-1 → block until data arrives (holds the handle lock for that whole time)
+        timeout=-1 → block until data arrives or interrupted
         timeout>0  → wait at most *timeout* ms
 
-        Returns None on timeout. Raises TransportError on device error.
+        By default wait until interrupted, or poll on older libraries.
+        Returns None on timeout or interruption. Raises TransportError on device error.
         """
-        with self._lock:
+        if timeout is None:
+            timeout = -1 if _HAS_INTERRUPTS else _READ_POLL_MS
+        buf = (ctypes.c_ubyte * MAX_READ_SIZE)()
+        with self._state:
+            self._state.wait_for(lambda: not self._pending and not self._reading)
             if self._dev is None:
                 log.warning("read on closed transport")
                 raise TransportError("read on closed transport")
-            buf = (ctypes.c_ubyte * MAX_READ_SIZE)()
-            n = _lib.hid_read_timeout(self._dev, buf, MAX_READ_SIZE, timeout)
+            if self._wake_pending:
+                self._wake_pending = False
+                return None
+            self._reading = True
+            self._can_interrupt = _HAS_INTERRUPTS
+        try:
+            try:
+                n = _lib.hid_read_timeout(self._dev, buf, MAX_READ_SIZE, timeout)
+            finally:
+                with self._state:
+                    self._can_interrupt = False
+                    interrupted = _HAS_INTERRUPTS and _lib.hid_is_read_interrupted(self._dev)
+                    if interrupted:
+                        _lib.hid_read_clear_interrupt(self._dev)
+            # A disconnect can race with the interrupt. Reserve the handle through
+            # one nonblocking retry, but keep the condition free for shutdown.
+            if n < 0 and interrupted:
+                n = _lib.hid_read_timeout(self._dev, buf, MAX_READ_SIZE, 0)
             if n < 0:
-                # One read of the per-device error string — it is freed and re-duped by any
-                # concurrent hidapi call, so never sample it twice for one failure.
-                err = _hid_err(self._dev)
-                log.debug(f"hid_read_timeout failed: {err}")
-                raise TransportError(f"hid_read_timeout failed: {err}")
-            return bytes(buf[:n]) if n > 0 else None
+                read_error = getattr(_lib, "hid_read_error", None)
+                detail = (read_error and read_error(self._dev)) or _hid_err(self._dev)
+                log.debug(f"hid_read_timeout failed: {detail}")
+                raise TransportError(f"hid_read_timeout failed: {detail}")
+            return bytes(buf[:n]) if n else None
+        finally:
+            with self._state:
+                self._reading = False
+                self._state.notify_all()
 
     def write(self, msg: bytes) -> None:
         """Write one HID packet (first byte must be the report ID)."""
-        with self._lock:
+        with self._exclusive():
             self._write_locked(msg)
 
     def _write_locked(self, msg: bytes) -> None:
@@ -405,7 +501,7 @@ class HIDTransport:
         Uses GATT Write With Response on BT — more reliable than WriteFile
         (GATT Write Without Response). Falls back to hid_write if hidapi < 0.15.
         """
-        with self._lock:
+        with self._exclusive():
             if _hid_send_output_report is None:
                 self._write_locked(msg)
                 return
@@ -419,7 +515,7 @@ class HIDTransport:
     # ── lifecycle ─────────────────────────────────────────────────────────────
 
     def close(self) -> None:
-        with self._lock:
+        with self._exclusive():
             self._close_locked()
 
     def __repr__(self) -> str:

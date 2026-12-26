@@ -53,6 +53,9 @@ class FakeTransport:
         self._maybe_fail()
         return self._responses.pop(0) if self._responses else None
 
+    def interrupt_read(self) -> None:
+        pass  # read() never blocks.
+
     def try_open(self) -> None:
         self.closed = False
 
