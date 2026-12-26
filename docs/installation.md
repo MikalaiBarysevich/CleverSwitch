@@ -79,17 +79,21 @@ The script installs Homebrew (if needed), Python, pipx and CleverSwitch, then of
 
 _Requires Python >=3.11 on PATH._
 
-1. Clone the repository.
-2. Install:
-```bash
-pip install .
-```
-3. Run:
-```bash
-cleverswitch
-```
+1. Clone the repository and open a terminal in the project folder. If you use a virtual environment, activate it first.
+2. Print the active Python interpreter's `Scripts` directory and platform:
+   ```powershell
+   python -c "import sys; from pathlib import Path; print(Path(sys.prefix) / 'Scripts')"
+   python -c "import sysconfig; print(sysconfig.get_platform())"
+   ```
+3. Download [HIDAPI 0.16.0 or newer](https://github.com/libusb/hidapi/releases) and copy `hidapi.dll` for your Python architecture (for example, the `x64` DLL for `win-amd64`) into the printed `Scripts` directory.
+   CleverSwitch searches this directory for the DLL and does not search arbitrary `PATH` entries. HIDAPI 0.16.0 is required for safe handling of pending reads on Windows.
+4. Install and run with the same Python interpreter:
+   ```powershell
+   python -m pip install .
+   python -m cleverswitch
+   ```
 
-**Windows note:** The [hidapi DLL](https://github.com/libusb/hidapi/releases) must be downloaded manually and placed in a directory on your `PATH`.
+The pre-built Windows binary includes a compatible DLL.
 
 ## Linux
 

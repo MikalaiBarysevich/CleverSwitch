@@ -21,8 +21,7 @@ _FIRST_CONNECT_GRACE = 2.0
 # waits for the next attach().
 _OPEN_RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0, 16.0)
 
-# How long close() waits for the reader thread to tear down its own handle. Must comfortably
-# exceed HIDTransport._READ_POLL_MS.
+# Allow ample time for the legacy 100 ms read timeout and reader-owned cleanup.
 _CLOSE_JOIN_TIMEOUT = 2.0
 
 
@@ -41,22 +40,23 @@ class HidChannel(Thread):
         self._device_info = device_info
         self._on_state_changed = on_state_changed
         self._use_output_report = device_info.connection_type == CONNECTION_BLUETOOTH
-        self._connected_signal = threading.Event()
-        self._ever_connected: bool = False
+        self._connected = False
+        # Once the grace wait can end, later submissions must never wait for a reconnect.
+        self._first_connect_or_stop = threading.Event()
         self._grace_deadline = time.monotonic() + _FIRST_CONNECT_GRACE
         # Not `_stop`: Thread._stop is an internal method on Python 3.11/12, and an instance
         # attribute with that name shadows it, making join()/is_alive() raise TypeError.
         self._stop_event = threading.Event()
         self._wake = threading.Event()
-        # Set by a failed write on the write-drain thread; the reader thread acts on it, so only the
-        # reader ever changes connection state.
-        self._reopen_requested = threading.Event()
-        self._transport: HIDTransport | None = None
         self._event_listener: EventListener = event_listener
 
         self._command_lock = threading.Lock()
         self._desired_path: bytes | None = None
         self._generation = 0
+        # Publish or withdraw the transport under the same lock as write-failure requests.
+        self._transport: HIDTransport | None = None
+        # Block writes to this transport until its reopen succeeds or it is withdrawn.
+        self._reopen_transport: HIDTransport | None = None
 
         self._open_path: bytes | None = None
         self._open_generation = -1
@@ -70,18 +70,7 @@ class HidChannel(Thread):
 
     @property
     def connected(self) -> bool:
-        return self._connected_signal.is_set()
-
-    @property
-    def _connected(self) -> bool:
-        return self._connected_signal.is_set()
-
-    @_connected.setter
-    def _connected(self, state: bool) -> None:
-        if state:
-            self._connected_signal.set()
-        else:
-            self._connected_signal.clear()
+        return self._connected
 
     # Any thread. Every call is a fresh report that the node is present, so a path given up on after
     # a failure is tried again.
@@ -89,17 +78,22 @@ class HidChannel(Thread):
         with self._command_lock:
             self._desired_path = path
             self._generation += 1
-        self._wake.set()
+        self._wake_reader()
 
     def detach(self) -> None:
         with self._command_lock:
             self._desired_path = None
+        self._wake_reader()
+
+    def _wake_reader(self) -> None:
         self._wake.set()
+        transport = self._transport
+        if transport is not None:
+            transport.interrupt_read()
 
     def run(self):
-        # The reader owns its handle end to end: hid_close's CancelIo only cancels I/O issued by
-        # the calling thread, so closing from anywhere else can leave the kernel writing into
-        # freed heap. close() sets _stop_event and joins instead of touching the transport.
+        # The reader owns the handle through cleanup. Other threads request a stop
+        # and join; the transport waits for in-flight I/O before freeing the handle.
         try:
             while not self._stop_event.is_set():
                 self._step()
@@ -108,14 +102,17 @@ class HidChannel(Thread):
 
     def _step(self) -> None:
         with self._command_lock:
+            if self._stop_event.is_set():
+                return
             self._wake.clear()
             desired, generation = self._desired_path, self._generation
+            reopen_transport = self._reopen_transport
 
         if self._connected:
             if desired != self._open_path:
                 self._drop()
-            elif self._reopen_requested.is_set():
-                self._reopen_after_write_failure()
+            elif reopen_transport is not None:
+                self._reopen_after_write_failure(reopen_transport)
             else:
                 self._read_once()
             return
@@ -144,12 +141,13 @@ class HidChannel(Thread):
             self._failing_generation = generation
             self._open_failures = 0
         self._close_transport()
-        self._transport = None
         try:
-            self._transport = HIDTransport(self._device_info.connection_type, path)
+            transport = HIDTransport(self._device_info.connection_type, path)
         except OSError as e:
             self._on_open_failure(generation, e)
             return
+        with self._command_lock:
+            self._transport = transport
         self._open_path = path
         self._open_generation = generation
         self._open_failures = 0
@@ -179,53 +177,68 @@ class HidChannel(Thread):
 
     def _drop(self) -> None:
         self._close_transport()
-        self._transport = None
         self._open_path = None
         self._set_connected(False)
 
     # A failed write alone doesn't mean the device left: CHANGE_HOST makes the device leave mid-write,
     # and the OS reports its removal separately. The handle is reopened quietly; only a failed reopen,
     # or a failed read, reports it gone.
-    def _reopen_after_write_failure(self) -> None:
-        self._reopen_requested.clear()
+    def _reopen_after_write_failure(self, transport: HIDTransport) -> None:
+        if self._stop_event.is_set():
+            return
         try:
-            self._transport.try_reopen()
-            log.debug(f"Write failed for pid=0x{self._device_info.pid:04X}, handle reopened")
+            transport.try_reopen()
         except OSError as e:
+            if self._stop_event.is_set():
+                return
             log.debug(f"Write failed for pid=0x{self._device_info.pid:04X} and reopen failed: {e}")
             self._lost()
+            return
+
+        with self._command_lock:
+            if self._reopen_transport is transport:
+                self._reopen_transport = None
+        log.debug(f"Write failed for pid=0x{self._device_info.pid:04X}, handle reopened")
 
     def _sleep(self, timeout: float | None) -> None:
-        self._wake.wait(timeout)
-        self._wake.clear()
+        if not self._stop_event.is_set():
+            self._wake.wait(timeout)
 
     def _close_transport(self) -> None:
-        transport = self._transport
+        with self._command_lock:
+            transport = self._transport
+            self._transport = None
+            self._reopen_transport = None
         if transport is not None:
             transport.close()
 
     def _set_connected(self, state: bool) -> None:
-        self._reopen_requested.clear()
-        self._connected = state
-        if not self._ever_connected:
-            self._ever_connected = state
+        with self._command_lock:
+            self._connected = state
+            if state:
+                self._first_connect_or_stop.set()
         self._on_state_changed()
 
     # Runs on the owning DeviceLink's write-topic drain thread.
     def submit(self, msg: bytes) -> None:
+        if self._stop_event.is_set():
+            return
         if not self._connected:
             grace = max(0.0, self._grace_deadline - time.monotonic())
-            if self._ever_connected or not self._connected_signal.wait(grace):
+            if not self._first_connect_or_stop.wait(grace):
                 log.debug(f"Dropping write to pid=0x{self._device_info.pid:04X}: device disconnected")
                 return
 
         self._write(msg)
 
     def _write(self, msg: bytes) -> None:
-        # Snapshot the transport: the reader can null it between this check and the write, and the
-        # resulting AttributeError is not a TransportError, so it would kill this thread.
-        transport = self._transport
-        if not self._connected or self._reopen_requested.is_set() or transport is None:
+        with self._command_lock:
+            if self._stop_event.is_set():
+                return
+            transport = self._transport
+            connected = self._connected
+            reopen_transport = self._reopen_transport
+        if not connected or transport is None or transport is reopen_transport:
             log.debug(f"Cannot write to pid=0x{self._device_info.pid:04X}: disconnected")
             return
         log.debug(f"Writing to pid=0x{self._device_info.pid:04X}: {msg.hex()}")
@@ -235,21 +248,25 @@ class HidChannel(Thread):
             else:
                 transport.write(msg)
         except TransportError:
+            with self._command_lock:
+                if self._stop_event.is_set() or transport is not self._transport:
+                    return
+                self._reopen_transport = transport
             log.debug(f"Write failed for pid=0x{self._device_info.pid:04X}, requesting reconnect")
-            self._reopen_requested.set()
+            transport.interrupt_read()
 
     def close(self):
-        self._stop_event.set()
-        self._wake.set()
+        with self._command_lock:
+            self._stop_event.set()
+            self._first_connect_or_stop.set()
+        self._wake_reader()
         if threading.current_thread() is self:
             return  # run()'s finally closes the handle on the way out
         # Started, not alive: the reader may exit between _stop_event.set() and here, and has
         # then already closed its handle.
         if self.ident is not None:
             self.join(timeout=_CLOSE_JOIN_TIMEOUT)
-            if not self.is_alive():
-                return
-            log.warning(
-                f"HID channel pid=0x{self._device_info.pid:04X} did not stop in time; closing handle externally"
-            )
+            if self.is_alive():
+                log.warning(f"HID channel pid=0x{self._device_info.pid:04X} did not stop in time; reader owns cleanup")
+            return
         self._close_transport()

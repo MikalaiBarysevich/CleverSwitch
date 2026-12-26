@@ -72,8 +72,10 @@ def mac_pools(mocker):
     fake_objc.autorelease_pool = recorder.factory
     mocker.patch.dict(sys.modules, {"objc": fake_objc})
     mocker.patch.object(transport, "_IS_MACOS", True)
+    mocker.patch.object(transport, "_IS_WINDOWS", False)
     lib = _FakeHidLib(recorder)
     mocker.patch.object(transport, "_lib", lib)
+    mocker.patch.object(transport, "_HAS_INTERRUPTS", False)
     return recorder, lib
 
 

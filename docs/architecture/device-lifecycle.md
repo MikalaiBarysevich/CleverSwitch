@@ -56,6 +56,36 @@ discovery.discover()
 
 `enumerate_hid_devices()` holds `_ENUM_LOCK` while HIDAPI builds the list, Python copies the device records, and HIDAPI frees the list. `_enumerate_locked()` keeps the original head and frees it in `finally`, so a failure partway through the walk releases the entire list before the exception reaches the caller.
 
+## Interruptible reads
+
+Release builds pin HIDAPI 0.16.0. With all three read-interrupt functions available, a
+channel can wait indefinitely for input. Linux and macOS retain the 100 ms timeout
+when the library lacks the full interrupt API.
+The reader owns open, reopen and close. A writer registers before waking the reader so
+another read cannot get ahead of it. Lifecycle commands also wake a read, including
+one about to start. The transport serializes interrupt, query and clear against one
+another and handle destruction. Only the reader clears a sticky interrupt after the
+read returns. It delivers any report returned during that race and treats an interrupted
+wait as a wake-up, without publishing a disconnect.
+
+An interrupted read and a disconnect can both return `-1`. If the interrupt flag
+is set, the reader clears it and checks once with a zero timeout while the handle
+is still reserved. The retry runs outside the condition lock, so shutdown can
+signal the channel even if a driver stalls. A persistent failure triggers recovery.
+The reader delivers queued data or completes the wake-up on an empty read.
+Error text is only used for diagnostics.
+Write failures request recovery only for the transport that attempted the write;
+a replacement connection must remain undisturbed. Writes to that transport stay
+suppressed until the reader finishes reopening it or withdraws it.
+
+Windows requires HIDAPI 0.16.0+ because `hid_close` must wait for pending read
+cancellation before freeing the buffer and `OVERLAPPED` structure. Every open and
+reopen calls `hid_winapi_set_write_timeout` with `INFINITE` before publishing
+the handle. With the default one-second
+timeout, `hid_write` can return while the kernel still uses its buffer and `OVERLAPPED`
+structure. Waiting for completion keeps both alive under the transport's exclusive
+lock. A DLL missing this API is rejected at load time.
+
 ## Design note: transport ordering and stale addresses
 
 - **One serialized transport subscriber.** Bluetooth connect and disconnect both go through the single

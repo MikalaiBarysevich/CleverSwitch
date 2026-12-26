@@ -15,7 +15,7 @@ Run `cleverswitch -v` and reproduce the problem. Stop the installed service firs
 ## A device is not detected
 
 - **Linux:** replug the receiver once after installing or updating the udev rule, so it takes effect.
-- **Windows:** for a source install, the [hidapi DLL](https://github.com/libusb/hidapi/releases) must be in a directory on `PATH`.
+- **Windows:** if the pre-built app reports a missing or incompatible HIDAPI DLL, reinstall the latest [Windows release](installation.md#option-1-pre-built-binary-recommended). For a [source installation](installation.md#option-2-from-source), put `hidapi.dll` from HIDAPI 0.16.0 or newer in the active Python interpreter's `Scripts` directory. Match the DLL to your Python architecture.
 - **macOS:** grant *Input Monitoring* in System Settings → Privacy & Security → Input Monitoring.
 - Clear the device cache with `cleverswitch --clear-cache`, then restart CleverSwitch. This only removes cached discovery data; devices are discovered again on the next connection.
 - Check the installation notes for your platform: [Installation](installation.md).

@@ -10,6 +10,18 @@ one failure cannot skip the rest:
 3. Un-divert the Easy-Switch keys (`_undivert_all`).
 4. Close every `DeviceLink` (`LinkManager.close_all`).
 
+`HidChannel.close()` stops accepting new writes and signals both the disconnected wait
+and any interruptible native read. On older Linux and macOS HIDAPI builds the current
+read expires within its normal 100 ms timeout.
+The reader closes its own handle in `finally`. If the two-second join expires, the
+caller logs a warning and continues teardown. A stalled reader retains its handle until
+it exits; closing it from another thread could free memory still in use by native I/O.
+
+On Windows a stalled native write may hold the transport indefinitely. The daemon
+writer and reader retain the handle until the driver completes the operation or
+the process exits. Neither the un-divert deadline nor the reader join depends on
+the writer releasing its lock.
+
 ## Un-divert wait
 
 The old cleanup published `SetReportFlagEvent(enable=False)` and slept for a fixed delay. That
