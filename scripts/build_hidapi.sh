@@ -2,13 +2,18 @@
 set -euo pipefail
 
 # Download, verify, and build hidapi from source for the macOS/Linux release
-# binaries, used by scripts/{mac,linux}/build.sh when no system hidapi is found.
+# binaries, used for official builds and when no system hidapi is found locally.
 # Installs into build/hidapi/install; the library lands in build/hidapi/install/lib.
 # Requires curl, cmake, and a C compiler (plus libudev-dev on Linux).
 
-HIDAPI_VERSION="0.15.0"
-HIDAPI_SHA256="5d84dec684c27b97b921d2f3b73218cb773cf4ea915caee317ac8fc73cef8136"
+HIDAPI_VERSION="0.16.0"
+HIDAPI_SHA256="bc599d295792fe515778f19ce86a49760b0ea5fc114e5258245d470609632bbf"
 HIDAPI_URL="https://github.com/libusb/hidapi/archive/refs/tags/hidapi-$HIDAPI_VERSION.tar.gz"
+
+if [ "${1:-}" = "--version" ]; then
+    printf '%s\n' "$HIDAPI_VERSION"
+    exit 0
+fi
 
 info()  { printf "\033[1;34m==> %s\033[0m\n" "$*"; }
 error() { printf "\033[1;31m==> %s\033[0m\n" "$*"; exit 1; }

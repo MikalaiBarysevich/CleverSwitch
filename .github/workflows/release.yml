@@ -1,10 +1,19 @@
 name: Release
 
-# Manually triggered by the repo owner: builds the Linux, macOS and Windows archives from a chosen
-# vX.Y.Z tag and attaches them to a new draft release titled X.Y.Z. Publishing the draft is done
-# by hand and fires the `released` event that bump-homebrew.yml and bump-aur.yml listen for.
+# Pull requests validate the release builds before tagging. A manual run by the repo owner builds
+# from a chosen vX.Y.Z tag and attaches the archives to a draft release titled X.Y.Z. Publishing
+# the draft by hand fires the `released` event for bump-homebrew.yml and bump-aur.yml.
 # Linux builds on ubuntu-22.04 so the bundled Python runtime needs glibc <= 2.35 (issue #124).
 on:
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - ".gitattributes"
+      - "pyproject.toml"
+      - "scripts/build_hidapi.sh"
+      - "scripts/*/build.*"
+      - "src/cleverswitch/hidpp/transport.py"
+      - "src/cleverswitch/gateway/hid_channel.py"
   workflow_dispatch:
     inputs:
       tag:
@@ -16,7 +25,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag }}
+  group: release-${{ inputs.tag || github.ref }}
   cancel-in-progress: false
 
 env:
@@ -25,7 +34,7 @@ env:
 jobs:
   validate:
     name: Validate tag
-    if: github.triggering_actor == github.repository_owner
+    if: github.event_name == 'workflow_dispatch' && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
     steps:
       - name: Check tag format, existence and release absence
@@ -45,7 +54,7 @@ jobs:
   build:
     name: Build (${{ matrix.name }})
     needs: validate
-    if: github.triggering_actor == github.repository_owner
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.validate.result == 'success') }}
     strategy:
       fail-fast: true
       matrix:
@@ -63,18 +72,20 @@ jobs:
             archive: cleverswitch_windows_x64.zip
             binary: cleverswitch.exe
     runs-on: ${{ matrix.os }}
+    env:
+      CLEVERSWITCH_RELEASE_BUILD: "1"
     steps:
-      # Full history so setuptools-scm resolves the version from the tag.
+      # Full history so setuptools-scm can resolve the version on both tags and PRs.
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
 
-      # No hidapi package on purpose: build.sh then builds the pinned 0.15.0 from source.
       - name: Install Linux build tools
         if: matrix.name == 'linux'
         run: sudo apt-get update && sudo apt-get install -y cmake libudev-dev
@@ -92,33 +103,72 @@ jobs:
         shell: cmd
         run: scripts\windows\build.bat
 
+      - name: Check packaged HIDAPI interrupt support
+        shell: python
+        run: |
+          import ctypes
+          import os
+          import sys
+          from pathlib import Path
+          from PyInstaller.archive.readers import CArchiveReader
+
+          # Manual dispatch can build older tags whose transports predate read interrupts.
+          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+              transport = Path("src/cleverswitch/hidpp/transport.py")
+              if not transport.exists() or "hid_read_interrupt" not in transport.read_text(encoding="utf-8"):
+                  print("This tag predates interruptible reads; skipping the interrupt API check.")
+                  sys.exit(0)
+
+          names = {"linux": "libhidapi-hidraw.so.0", "darwin": "libhidapi.dylib", "win32": "hidapi.dll"}
+          archive = CArchiveReader("dist/${{ matrix.binary }}")
+          # Windows holds the DLL open until this process exits.
+          path = Path(os.environ["RUNNER_TEMP"]) / names[sys.platform]
+          path.write_bytes(archive.extract(path.name))
+          lib = ctypes.CDLL(str(path))
+          for name in ("hid_read_interrupt", "hid_is_read_interrupted", "hid_read_clear_interrupt"):
+              getattr(lib, name)
+
       - name: Check glibc requirement
         if: matrix.name == 'linux'
         run: |
           set -euo pipefail
           max_glibc="2.35"
-          read -r libdir stdlib purelib <<< "$(python -c "import sysconfig as s; print(s.get_config_var('LIBDIR'), s.get_path('platstdlib'), s.get_path('platlib'))")"
-          required=$(
-            { ls "$libdir"/libpython3*.so* "$stdlib"/lib-dynload/*.so build/hidapi/install/lib/libhidapi-hidraw.so.0
-              find "$purelib" -name '*.so*' -type f; } 2>/dev/null \
-            | xargs -r objdump -T 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n1
-          ) || true
+          work_dir="$(mktemp -d)"
+          trap 'rm -rf "$work_dir"' EXIT
+          python - "$work_dir" <<'PY'
+          import sys
+          from pathlib import Path
+
+          from PyInstaller.archive.readers import CArchiveReader
+
+          archive = CArchiveReader("dist/cleverswitch")
+          for index, (name, entry) in enumerate(archive.toc.items()):
+              if entry[-1] == "b":
+                  data = archive.extract(name)
+                  if data.startswith(b"\x7fELF"):
+                      (Path(sys.argv[1]) / f"{index}.so").write_bytes(data)
+          PY
+
+          objdump -T dist/cleverswitch "$work_dir"/*.so > "$work_dir/symbols"
+          required=$(grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' "$work_dir/symbols" | cut -d_ -f2 | sort -uV | tail -n1) \
+            || { echo "::error::Could not determine the glibc requirement."; exit 1; }
           echo "Highest glibc required by bundled libraries: $required (limit $max_glibc)"
-          [ -n "$required" ] || { echo "::error::Could not determine the glibc requirement."; exit 1; }
           if [ "$(printf '%s\n%s\n' "$required" "$max_glibc" | sort -V | tail -n1)" != "$max_glibc" ]; then
             echo "::error::Bundled libraries require glibc $required, above $max_glibc."
             exit 1
           fi
 
       - name: Check binary version
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           set -euo pipefail
           output="$("dist/${{ matrix.binary }}" --version)"
           echo "$output"
-          grep -q " ${TAG#v} " <<< "$output" || { echo "::error::Binary does not report version ${TAG#v}."; exit 1; }
+          grep -Fq " ${TAG#v} " <<< "$output" || { echo "::error::Binary does not report version ${TAG#v}."; exit 1; }
 
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: ${{ matrix.name }}
           path: dist/${{ matrix.archive }}
@@ -127,7 +177,7 @@ jobs:
   release:
     name: Create draft release
     needs: build
-    if: github.triggering_actor == github.repository_owner
+    if: github.event_name == 'workflow_dispatch' && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
     permissions:
       contents: write
