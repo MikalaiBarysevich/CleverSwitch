@@ -1,19 +1,10 @@
 name: Release
 
-# Pull requests validate the release builds before tagging. A manual run by the repo owner builds
-# from a chosen vX.Y.Z tag and attaches the archives to a draft release titled X.Y.Z. Publishing
-# the draft by hand fires the `released` event for bump-homebrew.yml and bump-aur.yml.
+# Manually triggered by the repo owner: builds the Linux, macOS and Windows archives from a chosen
+# vX.Y.Z tag and attaches them to a new draft release titled X.Y.Z. Publishing the draft is done
+# by hand and fires the `released` event that bump-homebrew.yml and bump-aur.yml listen for.
 # Linux builds on ubuntu-22.04 so the bundled Python runtime needs glibc <= 2.35 (issue #124).
 on:
-  pull_request:
-    paths:
-      - ".github/workflows/release.yml"
-      - ".gitattributes"
-      - "pyproject.toml"
-      - "scripts/build_hidapi.sh"
-      - "scripts/*/build.*"
-      - "src/cleverswitch/hidpp/transport.py"
-      - "src/cleverswitch/gateway/hid_channel.py"
   workflow_dispatch:
     inputs:
       tag:
@@ -25,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref }}
+  group: release-${{ inputs.tag }}
   cancel-in-progress: false
 
 env:
@@ -34,7 +25,7 @@ env:
 jobs:
   validate:
     name: Validate tag
-    if: github.event_name == 'workflow_dispatch' && github.triggering_actor == github.repository_owner
+    if: github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
     steps:
       - name: Check tag format, existence and release absence
@@ -54,7 +45,7 @@ jobs:
   build:
     name: Build (${{ matrix.name }})
     needs: validate
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.validate.result == 'success') }}
+    if: github.triggering_actor == github.repository_owner
     strategy:
       fail-fast: true
       matrix:
@@ -75,10 +66,10 @@ jobs:
     env:
       CLEVERSWITCH_RELEASE_BUILD: "1"
     steps:
-      # Full history so setuptools-scm can resolve the version on both tags and PRs.
+      # Full history so setuptools-scm resolves the version from the tag.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          ref: refs/tags/${{ inputs.tag }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -113,11 +104,10 @@ jobs:
           from PyInstaller.archive.readers import CArchiveReader
 
           # Manual dispatch can build older tags whose transports predate read interrupts.
-          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
-              transport = Path("src/cleverswitch/hidpp/transport.py")
-              if not transport.exists() or "hid_read_interrupt" not in transport.read_text(encoding="utf-8"):
-                  print("This tag predates interruptible reads; skipping the interrupt API check.")
-                  sys.exit(0)
+          transport = Path("src/cleverswitch/hidpp/transport.py")
+          if not transport.exists() or "hid_read_interrupt" not in transport.read_text(encoding="utf-8"):
+              print("This tag predates interruptible reads; skipping the interrupt API check.")
+              sys.exit(0)
 
           names = {"linux": "libhidapi-hidraw.so.0", "darwin": "libhidapi.dylib", "win32": "hidapi.dll"}
           archive = CArchiveReader("dist/${{ matrix.binary }}")
@@ -159,7 +149,6 @@ jobs:
           fi
 
       - name: Check binary version
-        if: github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           set -euo pipefail
@@ -168,7 +157,6 @@ jobs:
           grep -Fq " ${TAG#v} " <<< "$output" || { echo "::error::Binary does not report version ${TAG#v}."; exit 1; }
 
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch'
         with:
           name: ${{ matrix.name }}
           path: dist/${{ matrix.archive }}
@@ -177,7 +165,7 @@ jobs:
   release:
     name: Create draft release
     needs: build
-    if: github.event_name == 'workflow_dispatch' && github.triggering_actor == github.repository_owner
+    if: github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
     permissions:
       contents: write
