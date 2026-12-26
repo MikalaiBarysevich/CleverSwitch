@@ -14,31 +14,34 @@ pushd "%SCRIPT_DIR%..\.." || (echo [ERROR] Could not locate project root. & exit
 set "ROOT_DIR=%CD%"
 
 :: ── Preflight ─────────────────────────────────────────────────────────
-:: A hidapi.dll at the project root is used as-is; otherwise the pinned release below is
-:: downloaded, checksum-verified, and its x64 DLL used. The ";." packs it beside the exe.
-:: Use 0.15.0 or newer: hid_send_output_report (the Bluetooth write path) needs 0.15, and
-:: 0.14 made hidapi's error strings thread-local. The exact version shipped is recorded by the
-:: smoke test below -- issue #108 cost a round trip because the bundled DLL was not identified.
+:: Official builds always use the checksum-verified x64 DLL from the pinned release.
+:: A local build may use a project-root x64 hidapi.dll instead. HIDAPI 0.16.0
+:: or newer is required for safe handling of pending reads on Windows.
 
-set "HIDAPI_VERSION=0.15.0"
-set "HIDAPI_SHA256=d18c43ec9506a2f6d7faa9c7e0a342c4b64fbae521b71b5d4ac0777fd24dda93"
+set "HIDAPI_VERSION=0.16.0"
+set "HIDAPI_SHA256=ba51f9953914bb5071e8ca7b264271564f186d12f6e6c530f08c61f62e7fab3e"
 set "HIDAPI_URL=https://github.com/libusb/hidapi/releases/download/hidapi-!HIDAPI_VERSION!/hidapi-win.zip"
-set "HIDAPI_DIR=!ROOT_DIR!\build\hidapi"
+set "HIDAPI_DIR=!ROOT_DIR!\build\hidapi\!HIDAPI_VERSION!"
 set "HIDAPI_DLL=!ROOT_DIR!\hidapi.dll"
 
-if not exist "!HIDAPI_DLL!" (
-    echo [INFO] hidapi.dll not found at "!ROOT_DIR!" - downloading hidapi !HIDAPI_VERSION!...
-    if not exist "!HIDAPI_DIR!" mkdir "!HIDAPI_DIR!"
-    curl -fsSL -o "!HIDAPI_DIR!\hidapi-win.zip" "!HIDAPI_URL!" || (echo [ERROR] Download failed: !HIDAPI_URL! & popd & exit /b 1)
+set "USE_PINNED_HIDAPI=1"
+if not "!CLEVERSWITCH_RELEASE_BUILD!"=="1" if exist "!HIDAPI_DLL!" set "USE_PINNED_HIDAPI=0"
+if "!USE_PINNED_HIDAPI!"=="1" (
+    echo [INFO] Downloading hidapi !HIDAPI_VERSION!...
+    if not exist "!HIDAPI_DIR!" (
+        mkdir "!HIDAPI_DIR!" || (echo [ERROR] Could not create the hidapi build directory. & popd & exit /b 1)
+    )
+    set "HIDAPI_ZIP=!HIDAPI_DIR!\hidapi-win.zip"
+    curl -fsSL -o "!HIDAPI_ZIP!" "!HIDAPI_URL!" || (echo [ERROR] Download failed: !HIDAPI_URL! & popd & exit /b 1)
     set "ACTUAL_SHA256="
-    for /f "delims=" %%h in ('powershell -NoProfile -Command "(Get-FileHash '!HIDAPI_DIR!\hidapi-win.zip' -Algorithm SHA256).Hash.ToLower()"') do set "ACTUAL_SHA256=%%h"
+    for /f "delims=" %%h in ('powershell -NoProfile -Command "(Get-FileHash -LiteralPath $env:HIDAPI_ZIP -Algorithm SHA256 -ErrorAction Stop).Hash"') do set "ACTUAL_SHA256=%%h"
     if /i not "!ACTUAL_SHA256!"=="!HIDAPI_SHA256!" (
         echo [ERROR] hidapi checksum mismatch: expected !HIDAPI_SHA256!, got !ACTUAL_SHA256!
         popd
         exit /b 1
     )
-    powershell -NoProfile -Command "Expand-Archive -Path '!HIDAPI_DIR!\hidapi-win.zip' -DestinationPath '!HIDAPI_DIR!' -Force" || (echo [ERROR] Extracting hidapi-win.zip failed. & popd & exit /b 1)
     set "HIDAPI_DLL=!HIDAPI_DIR!\x64\hidapi.dll"
+    powershell -NoProfile -Command "if (Test-Path -LiteralPath $env:HIDAPI_DLL) { Remove-Item -LiteralPath $env:HIDAPI_DLL -ErrorAction Stop }; Expand-Archive -LiteralPath $env:HIDAPI_ZIP -DestinationPath $env:HIDAPI_DIR -Force -ErrorAction Stop" || (echo [ERROR] Extracting hidapi-win.zip failed. & popd & exit /b 1)
 )
 if not exist "!HIDAPI_DLL!" (
     echo [ERROR] hidapi.dll not found at "!HIDAPI_DLL!".
@@ -75,18 +78,35 @@ pyinstaller --onefile --name %APP_NAME% --paths src --hidden-import yaml --copy-
 
 :: ── Step 4: Smoke-test ────────────────────────────────────────────────
 :: Catch a dropped dependency here instead of on a user's machine.
+:: The runtime import enforces the minimum HIDAPI version.
 
 echo [INFO] Smoke-testing the binary...
-"dist\%EXE_NAME%" --version || (echo [ERROR] Binary failed to start - a build dependency was likely dropped; see the dependency-install step. & popd & exit /b 1)
-
-:: Record which hidapi actually shipped, and fail if the bundled DLL could not report a version.
-for /f "delims=" %%v in ('"dist\%EXE_NAME%" --version') do set "VERSION_LINE=%%v"
-echo [INFO] Built: !VERSION_LINE!
-echo !VERSION_LINE! | findstr /c:"hidapi unknown" >nul && (
-    echo [ERROR] Bundled hidapi.dll did not report a version - it is older than 0.14 or failed to load.
-    echo Replace "!HIDAPI_DLL!" with 0.15.0 or newer.
+"dist\%EXE_NAME%" --version > "build\binary-version.txt" || (
+    echo [ERROR] Binary failed to start - check the build dependencies.
+    echo [INFO] Check that "!HIDAPI_DLL!" is an x64 DLL from HIDAPI 0.16.0 or newer.
     popd
     exit /b 1
+)
+type "build\binary-version.txt"
+
+pyi-archive_viewer --list "dist\%EXE_NAME%" | findstr /l /c:"'hidapi.dll'" >nul || (
+    echo [ERROR] hidapi.dll is missing from the binary.
+    popd
+    exit /b 1
+)
+if "!USE_PINNED_HIDAPI!"=="1" (
+    findstr /l /c:" (hidapi !HIDAPI_VERSION!, " "build\binary-version.txt" >nul || (
+        echo [ERROR] Binary did not report hidapi !HIDAPI_VERSION!.
+        popd
+        exit /b 1
+    )
+) else (
+    findstr /l /c:"hidapi unknown" "build\binary-version.txt" >nul && (
+        echo [ERROR] Bundled hidapi.dll did not report a version.
+        echo Replace "!HIDAPI_DLL!" with an x64 DLL from HIDAPI 0.16.0 or newer.
+        popd
+        exit /b 1
+    )
 )
 
 :: Confirm the version resource was stamped.

@@ -40,10 +40,14 @@ python -c "import jeepney; print('jeepney ok')" || error "jeepney not importable
 # Its only deps are libudev and libc; build on the oldest distro you support.
 # --hidden-import yaml / jeepney are a safety net against a missed auto-detect.
 
-HIDAPI_SO="$(ldconfig -p | awk '/libhidapi-hidraw\.so\.0 / && !found {print $NF; found = 1}')"
-if [ -z "$HIDAPI_SO" ] || [ ! -f "$HIDAPI_SO" ]; then
-    info "libhidapi-hidraw.so.0 not found on this system — building it from source."
-    "$ROOT_DIR/scripts/build_hidapi.sh"
+HIDAPI_SO=""
+expected_hidapi_version=""
+if [ "${CLEVERSWITCH_RELEASE_BUILD:-}" != "1" ]; then
+    HIDAPI_SO="$(ldconfig -p | awk '/libhidapi-hidraw\.so\.0 / && !found {print $NF; found = 1}')"
+fi
+if [ ! -f "$HIDAPI_SO" ]; then
+    expected_hidapi_version="$(scripts/build_hidapi.sh --version)"
+    scripts/build_hidapi.sh
     HIDAPI_SO="$ROOT_DIR/build/hidapi/install/lib/libhidapi-hidraw.so.0"
     [ -f "$HIDAPI_SO" ] || error "hidapi source build did not produce $HIDAPI_SO."
 fi
@@ -58,10 +62,14 @@ pyinstaller --onefile --name "$APP_NAME" --paths src --hidden-import yaml --hidd
 # Catch a dropped dependency here instead of on a user's machine.
 
 info "Smoke-testing the binary..."
-"dist/$APP_NAME" --version || error "Binary failed to start — a build dependency was likely dropped (see step 1)."
-# --version succeeds here even without the bundle (system hidapi is on this machine), so check the archive.
-pyi-archive_viewer --list "dist/$APP_NAME" | grep -q "libhidapi-hidraw.so.0" \
+version_output="$("dist/$APP_NAME" --version)" || error "Binary failed to start — check the build dependencies."
+printf '%s\n' "$version_output"
+# The binary can fall back to system hidapi, so also check the archive.
+pyi-archive_viewer --list "dist/$APP_NAME" | grep -F "'libhidapi-hidraw.so.0'" >/dev/null \
     || error "libhidapi-hidraw.so.0 is missing from the binary — it would fail on distros without it."
+if [ -n "$expected_hidapi_version" ] && [[ "$version_output" != *" (hidapi $expected_hidapi_version, "* ]]; then
+    error "Binary did not report hidapi $expected_hidapi_version."
+fi
 
 # ── Step 4: Assemble archive ─────────────────────────────────────────
 # .tar.gz preserves the executable bit; zip does not reliably.

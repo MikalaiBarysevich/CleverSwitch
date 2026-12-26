@@ -50,10 +50,14 @@ PY
 # that already have `brew install hidapi`. transport.py looks for it in _MEIPASS.
 # --hidden-import yaml is a safety net.
 
-HIDAPI_DYLIB="$(brew --prefix hidapi 2>/dev/null || true)/lib/libhidapi.dylib"
+HIDAPI_DYLIB=""
+expected_hidapi_version=""
+if [ "${CLEVERSWITCH_RELEASE_BUILD:-}" != "1" ]; then
+    HIDAPI_DYLIB="$(brew --prefix hidapi 2>/dev/null || true)/lib/libhidapi.dylib"
+fi
 if [ ! -f "$HIDAPI_DYLIB" ]; then
-    info "Homebrew hidapi not found — building it from source."
-    "$ROOT_DIR/scripts/build_hidapi.sh"
+    expected_hidapi_version="$(scripts/build_hidapi.sh --version)"
+    scripts/build_hidapi.sh
     HIDAPI_DYLIB="$ROOT_DIR/build/hidapi/install/lib/libhidapi.dylib"
     [ -f "$HIDAPI_DYLIB" ] || error "hidapi source build did not produce $HIDAPI_DYLIB."
 fi
@@ -68,10 +72,14 @@ pyinstaller --onefile --name "$APP_NAME" --paths src --hidden-import yaml --copy
 # Catch a dropped dependency here instead of on a user's machine.
 
 info "Smoke-testing the binary..."
-"dist/$APP_NAME" --version || error "Binary failed to start — a build dependency was likely dropped (see step 1)."
-# --version succeeds here even without the bundle (Homebrew hidapi is on this machine), so check the archive.
-pyi-archive_viewer --list "dist/$APP_NAME" | grep -q "libhidapi.dylib" \
+version_output="$("dist/$APP_NAME" --version)" || error "Binary failed to start — check the build dependencies."
+printf '%s\n' "$version_output"
+# The binary can fall back to Homebrew hidapi, so also check the archive.
+pyi-archive_viewer --list "dist/$APP_NAME" | grep -F "'libhidapi.dylib'" >/dev/null \
     || error "libhidapi.dylib is missing from the binary — it would fail on Macs without Homebrew hidapi."
+if [ -n "$expected_hidapi_version" ] && [[ "$version_output" != *" (hidapi $expected_hidapi_version, "* ]]; then
+    error "Binary did not report hidapi $expected_hidapi_version."
+fi
 
 # ── Step 4: Assemble archive ─────────────────────────────────────────
 # .tar.gz preserves the executable bit; zip does not reliably.
