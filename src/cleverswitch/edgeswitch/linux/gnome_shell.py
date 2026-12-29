@@ -66,7 +66,7 @@ def extension_state(info: dict) -> int | None:
     return int(state) if isinstance(state, int | float) else None
 
 
-# Why edge switch cannot run on this GNOME Shell, or None when the extension is active.
+# Why GNOME Shell reports no edges right now, or None when the extension is active.
 def probe_extension(bus: Bus) -> str | None:
     enabled = bus.call(
         SHELL, SHELL_PATH, PROPERTIES_INTERFACE, "Get", "ss", (EXTENSIONS_INTERFACE, "UserExtensionsEnabled")
@@ -92,12 +92,16 @@ def probe_extension(bus: Bus) -> str | None:
 
 class GnomeShellLoop:
     """GNOME through the CleverSwitch GNOME Shell extension, which reports the held modifiers, buttons and the
-    outer edges under the cursor over the session bus, so GNOME needs no /dev/input access. The extension
-    being disabled, or GNOME Shell leaving the bus, raises out of run() until the next revive."""
+    outer edges under the cursor over the session bus, so GNOME needs no /dev/input access.
+
+    GNOME turns extensions off on the lock screen and back on after it, and loads them some time after login.
+    Every change arrives as ExtensionStateChanged, so the loop keeps our bus name and waits: the extension
+    reports to it again as soon as it is back. Only GNOME Shell leaving the bus raises out of run()."""
 
     def __init__(self, edge_bus: EdgeBus, sink: EdgeSink):
         self._edge_bus = edge_bus
         self._sink = sink
+        self._active = False
         self._interrupted = False
         self._wake_r: int | None = None
         self._wake_w: int | None = None
@@ -106,7 +110,16 @@ class GnomeShellLoop:
         except BaseException:
             edge_bus.close()
             raise
-        log.info("Edge switch reads the keys and the cursor position from GNOME Shell")
+        try:
+            # Probed only now, with ExtensionStateChanged already subscribed, so no change is missed in between.
+            problem = probe_extension(edge_bus.bus)
+        except BaseException:
+            self.close()
+            raise
+        if problem is None:
+            self._set_active(True)
+        else:
+            log.warning(f"Edge switch waits for GNOME: {problem}")
 
     def run(self) -> None:
         poller = select.poll()
@@ -131,5 +144,16 @@ class GnomeShellLoop:
         if message.member != "ExtensionStateChanged" or message.interface != EXTENSIONS_INTERFACE:
             return
         uuid, info = message.body
-        if uuid == EXTENSION_UUID and extension_state(info) != STATE_ACTIVE:
-            raise OSError("the CleverSwitch GNOME Shell extension was turned off")
+        if uuid == EXTENSION_UUID:
+            self._set_active(extension_state(info) == STATE_ACTIVE)
+
+    def _set_active(self, active: bool) -> None:
+        if active == self._active:
+            return
+        self._active = active
+        if active:
+            log.info("Edge switch reads the keys and the cursor position from GNOME Shell")
+            return
+        # A modifier held while the screen locks is released unseen; forget it, or it could fire later.
+        self._sink.on_state(Modifier.NONE, False)
+        log.info("Edge switch pauses: GNOME turned the CleverSwitch extension off, as it does on the lock screen")

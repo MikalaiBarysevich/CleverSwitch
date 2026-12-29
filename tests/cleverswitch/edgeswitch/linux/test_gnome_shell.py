@@ -1,4 +1,5 @@
 import json
+import logging
 import pathlib
 import threading
 from unittest.mock import MagicMock
@@ -20,7 +21,7 @@ from cleverswitch.edgeswitch.linux.gnome_shell import (
 from cleverswitch.model.config.edge import Edge
 from cleverswitch.model.config.modifier import Modifier
 
-from .fake_bus import PEER_OWNER, FakeBus, call, signal
+from .fake_bus import PEER_OWNER, FakeBus, call, owner_changed, signal
 
 EXTENSION_DIR = pathlib.Path(__file__).parents[4] / "gnome-extension" / EXTENSION_UUID
 CTRL, SHIFT, ALT, MOD4, BUTTON1, SUPER = 1 << 2, 1 << 0, 1 << 3, 1 << 6, 1 << 8, 1 << 26
@@ -80,8 +81,8 @@ def test_probe_extension(enabled, info, expected):
         assert problem.endswith(README_HINT)
 
 
-def _loop(stopping=lambda: False):
-    bus = _shell_bus()
+def _loop(state=1.0):
+    bus = _shell_bus(info={"state": ("d", state)})
     edge_bus = EdgeBus(bus, SHELL, decode_state, (STATE_CHANGED_MATCH,))
     sink = MagicMock()
     return GnomeShellLoop(edge_bus, sink), bus, sink
@@ -91,8 +92,9 @@ def test_extension_state_is_watched_before_the_name_is_taken():
     _, bus, _ = _loop()
     members = [c[3] for c in bus.calls]
     # Both watches, then the peer, then our name: a subscription added after the owner lookup could miss a
-    # restart that happens in between, and RequestName is what the extension reacts to.
-    assert members == ["AddMatch", "AddMatch", "GetNameOwner", "RequestName"]
+    # restart that happens in between, and RequestName is what the extension reacts to. The extension is
+    # probed last for the same reason: a change after the probe arrives as a signal.
+    assert members == ["AddMatch", "AddMatch", "GetNameOwner", "RequestName", "Get", "GetExtensionInfo"]
     assert bus.calls[1][4] == (STATE_CHANGED_MATCH,)
 
 
@@ -117,11 +119,63 @@ def _state_changed(uuid, state):
     )
 
 
-def test_extension_turned_off_ends_run():
+def _interrupt_on_edges(loop, sink):
+    sink.on_edges.side_effect = lambda _edges: threading.Thread(target=loop.interrupt).start()
+
+
+def test_locking_and_unlocking_the_screen_pauses_the_loop(caplog):
+    caplog.set_level(logging.INFO)
+    loop, bus, sink = _loop()
+    _interrupt_on_edges(loop, sink)
+    # GNOME reports deactivating, inactive, activating and active; then the extension reports afresh.
+    bus.push(
+        call("State", CTRL),
+        *(_state_changed(EXTENSION_UUID, state) for state in (7.0, 2.0, 8.0, 1.0)),
+        call("State", 0),
+        call("Edges", 1),
+    )
+    loop.run()
+
+    # The modifier held while the screen locked is dropped once, not on every step of the way.
+    assert [c.args for c in sink.on_state.call_args_list] == [
+        (Modifier.CTRL, False),
+        (Modifier.NONE, False),
+        (Modifier.NONE, False),
+    ]
+    sink.on_edges.assert_called_once_with(frozenset({Edge.LEFT}))
+    assert caplog.text.count("Edge switch pauses") == 1
+    assert caplog.text.count("reads the keys and the cursor position") == 2
+    assert not bus.closed
+
+
+@pytest.mark.parametrize("state", [2.0, 6.0])
+def test_started_before_the_extension_is_on_says_why_and_waits(state, caplog):
+    caplog.set_level(logging.INFO)
+    loop, bus, sink = _loop(state)
+    assert "Edge switch waits for GNOME" in caplog.text
+    assert "reads the keys and the cursor position" not in caplog.text
+
+    _interrupt_on_edges(loop, sink)
+    bus.push(_state_changed(EXTENSION_UUID, 1.0), call("Edges", 2))
+    loop.run()
+    sink.on_edges.assert_called_once_with(frozenset({Edge.RIGHT}))
+    assert "reads the keys and the cursor position" in caplog.text
+
+
+def test_gnome_shell_leaving_the_bus_still_ends_run():
     loop, bus, _ = _loop()
-    bus.push(_state_changed(EXTENSION_UUID, 2.0))
-    with pytest.raises(OSError, match="turned off"):
+    bus.push(owner_changed(SHELL, ""))
+    with pytest.raises(OSError, match="went away"):
         loop.run()
+
+
+def test_failed_probe_closes_the_bus_and_the_pipe():
+    bus = _shell_bus()
+    edge_bus = EdgeBus(bus, SHELL, decode_state, (STATE_CHANGED_MATCH,))
+    bus.results[(SHELL, "GetExtensionInfo")] = OSError("no reply")
+    with pytest.raises(OSError, match="no reply"):
+        GnomeShellLoop(edge_bus, MagicMock())
+    assert bus.closed
 
 
 def test_other_extensions_and_signals_are_ignored():

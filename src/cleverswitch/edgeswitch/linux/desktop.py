@@ -9,7 +9,7 @@ from ..edge_detector import EdgeDetector
 from ..edge_sink import EdgeSink
 from ..loop_backend import InputLoop, LoopFactory
 from .edge_bus import Bus, EdgeBus, has_owner
-from .gnome_shell import SHELL, STATE_CHANGED_MATCH, GnomeShellLoop, decode_state, probe_extension
+from .gnome_shell import SHELL, STATE_CHANGED_MATCH, GnomeShellLoop, decode_state
 from .hyprland_locator import HyprlandLocator
 from .kwin import KWIN, KWinCursor
 from .libinput import Libinput
@@ -127,8 +127,6 @@ def _from_session_bus(
             # A step that fails closes what it was given; closing the bus twice is harmless.
             return LibinputLoop(binding_factory, sink, KWinCursor(EdgeBus(bus, KWIN)), seat=seat_name(env))
         if has_owner(bus, SHELL):
-            if (problem := probe_extension(bus)) is not None:
-                raise EdgeSwitchError(problem)
             return GnomeShellLoop(EdgeBus(bus, SHELL, decode_state, (STATE_CHANGED_MATCH,)), sink)
     except BaseException:
         bus.close()

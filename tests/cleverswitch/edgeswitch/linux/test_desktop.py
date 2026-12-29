@@ -201,10 +201,12 @@ def test_gnome_gets_the_gnome_shell_loop(loops, mocker):
     assert not bus.closed
 
 
-def test_gnome_without_the_extension_says_how_to_enable_it(loops):
+def test_gnome_without_the_extension_says_how_to_enable_it_and_waits(loops, caplog):
     bus = _gnome_bus(state=2.0)
-    with pytest.raises(EdgeSwitchError, match="gnome-extensions enable"):
-        _build(GNOME, bus=bus)
+    loop = _build(GNOME, bus=bus)
+    assert "gnome-extensions enable" in caplog.text
+    assert not bus.closed
+    loop.close()
     assert bus.closed
 
 
