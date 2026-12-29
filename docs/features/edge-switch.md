@@ -20,6 +20,7 @@ edge_switch:
 - The binary and source installers offer to write this section for you; the AUR package installs no config.
 - Editing `edge_switch` needs a restart; the config is read once at startup.
 - If edge switch cannot start (for example the permission is missing), CleverSwitch keeps running and tries again whenever a device connects.
+- On GNOME, edge switch pauses while the screen is locked and is back as soon as you unlock it. The Easy-Switch keys keep working on the lock screen.
 - Run one CleverSwitch per machine. Two instances are only rejected on KDE and GNOME; anywhere else both would send their own switches.
 - The switch is sent while the modifier is still down, so the host you leave may not see it released. If it seems stuck there, tap it once when you come back.
 
